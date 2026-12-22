@@ -1,0 +1,127 @@
+# PhoneLink Fork 自定义改动与上游合并指南
+
+> 本文档用于在合并上游更新时，帮助人工或 AI 准确识别本 Fork（`sjnhnp/phonelink`）的专属功能、保留关键不变量并快速解决冲突。
+
+## 1. 基线信息
+
+- **上游基线提交**：`416da1b`（`fix(ci): 移除废弃的 setup-android action...`）
+- **Fork 专属提交起点**：`5755e5b`（`feat: add end-to-end encryption (E2EE) for SMS bodies`）
+- **核心原则**：
+  - 仅在 `host/`、`client/`、`server/`、`src/` 层实现端到端加密（E2EE），**不修改 `bridge/telephony/` 特权进程代码**。
+  - **私钥永不上传、永不落盘至服务端**（仅存浏览器 `localStorage` 与 `client/` 原生 `SharedPreferences`）。
+  - 未配置公钥时必须**向后兼容明文模式**；已配置公钥但加解密失败时必须**失败封闭（fail-closed）**，禁止回退明文上报或误发密文。
+  - 不提交 `phonelink部署指南_xp版.md`、`config.yaml`、`*.local.properties`、`.data/` 等本地文件。
+
+---
+
+## 2. 本 Fork 新增的专属文件（合并时直接保留）
+
+| 文件 | 作用 |
+| --- | --- |
+| `server/e2ee.js` | Node.js 端 E2EE 加解密、信封与密钥校验、SHA-256 指纹 |
+| `src/lib/e2ee.ts` | 前端 WebCrypto 实现、`localStorage` 存取、内存解密缓存、原生壳私钥同步 |
+| `host/app/src/main/java/app/phonelink/host/E2eeCrypto.java` | 备用机纯 Java（API 26+）ECDH P-256 + HKDF-SHA256 + AES-256-GCM 加解密 |
+| `client/app/src/main/java/app/phonelink/client/E2eeCrypto.java` | 主力机客户端壳通知解密与缺钥/错钥友好文案兜底 |
+| `scripts/gen-e2ee-keypair.mjs` | 命令行生成 E2EE 密钥对辅助脚本 |
+| `tests/e2ee.test.js` | E2EE 往返、篡改拒绝、WebCrypto 互通、`protocol.js` 与 `host-manager.js` 集成测试 |
+| `UPSTREAM_SYNC.md` | 本文件 |
+
+---
+
+## 3. 上游共有文件中的改动点与冲突解决规则
+
+合并上游时，若以下文件发生冲突，**在保留上游新功能/修复的前提下，必须同时保留下列 E2EE 逻辑**：
+
+### 服务端（`server/`）
+- **`server/protocol.js`**
+  - 引入 `isEncryptedBody` / `isValidEnvelope`。
+  - `raw.op === 'send'`：当 `isEncryptedBody(args.body)` 为真时，改用 `isValidEnvelope(args.body)` 校验（允许最长 `16384` 字符）；明文分支继续保留上游原有校验规则。
+- **`server/host-manager.js`**
+  - 引入 `isEncryptedBody`。
+  - `storeSms()` 发送 `alert` 时，对密文**禁止 `.slice(0, 120)` 截断**：
+    ```js
+    const alertBody = isEncryptedBody(message.body) ? message.body : message.body.slice(0, 120);
+    ```
+  - 确保 `syncHost()` 继续通过 `...status` 透传 `e2eePublicKey` 与 `e2eeClientEnabled`。
+
+### 备用机托管端（`host/`）
+- **`host/app/src/main/java/app/phonelink/host/HostService.java`**
+  - 保留 `getClientE2eePublicKey()`、`encryptSmsIfConfigured(JSONObject)`、`ensureHostKeyPair(Context)`。
+  - 保留 `events.event()` 中 `evName.equals("sms")` 时的加密（失败则 `return` 拒绝明文上报）。
+  - 保留 `op.equals("send")` 时对 `PLE2EE1:` 正文解密后再调用 `bridge.request(...)`（失败直接抛错）。
+  - 保留 `op.equals("status")` 注入 `e2eePublicKey` / `e2eeClientEnabled`，以及 `op.equals("history")` 逐条加密 `messages[]`。
+- **`host/app/src/main/java/app/phonelink/host/MainActivity.java`**
+  - 保留 `e2eePublicKey`（可选）输入框、校验与 `SharedPreferences("host")` 保存逻辑，以及本机发送加密指纹展示。
+- **`host/app/build.gradle`**
+  - `versionCode` 与 `versionName` 必须**严格递增**（高于上游和本 Fork 上一版本；当前 Fork 版本 `9` / `'1.8'`）。
+
+### 主力机保活壳（`client/`）
+- **`client/app/src/main/java/app/phonelink/client/ClientConfig.java`**
+  - 保留 `KEY_E2EE_PRIVATE_KEY`、`e2eePrivateKey` 字段、`setE2eePrivateKey(Context, String)` 与兼容旧签名的重载构造函数。
+- **`client/app/src/main/java/app/phonelink/client/MainActivity.java`**
+  - 保留 `NativeBridge` 中的 `getE2eePrivateKey()` 与 `setE2eePrivateKey(String)`。
+- **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java`**
+  - 处理 `alert` 且 `kind === "sms"` 时，实时读取 `ClientConfig.load(this).e2eePrivateKey`，调用 `E2eeCrypto.decryptForNotification(privKey, body)` 后再通知。
+- **`client/app/build.gradle`**
+  - `versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `14` / `'2.6'`）。
+
+### 前端 PWA（`src/`）
+- **`src/lib/types.ts`**：`HostState` 保留 `e2eePublicKey?: string; e2eeClientEnabled?: boolean;`。
+- **`src/lib/native.ts`**：保留 `getNativeE2eePrivateKey` / `setNativeE2eePrivateKey` 桥接方法。
+- **`src/lib/client.tsx`**：保留启动时 `syncStoredE2eeKeyToNative()`、`e2eeVersion` / `bumpE2eeVersion`，以及 `alert` (`kind === 'sms'`) 密文异步解密后再写入弹窗和响铃。
+- **`src/pages/SmsPage.tsx`**：
+  - 保留 `decryptedMap` 异步解密、`resolveDisplayBody()`（验证码提取、正文预览、复制均基于解密结果；未解密时显示提示且不提取验证码）。
+  - 保留 `appliedQ` 搜索与 `onSmsEvent` 实时消息对密文的客户端过滤放行。
+  - 保留 `sendSmsMessage()` 在 `activeHost.e2eePublicKey` 有效时先调用 `encryptWithPublicKey()` 再下发。
+- **`src/pages/StatusPage.tsx`**：保留「端到端加密 (E2EE)」设置区块（生成/重新生成、复制公钥、导入/复制/清除私钥、指纹与接收/发送状态展示）。
+
+---
+
+## 4. 协议不变量（严禁随意改动）
+
+改动以下参数会破坏历史密文兼容与跨端互通：
+
+- 前缀：`PLE2EE1:`
+- 曲线：`P-256`（`secp256r1` / `prime256v1`）
+- 公钥格式：未压缩 65 字节 `0x04 || X(32) || Y(32)`，无填充 base64url（87 字符）
+- 私钥格式：PKCS#8 DER，无填充 base64url
+- KDF：`HKDF-SHA256`，`salt` 为空（32 个零字节），`info` 为 UTF-8 `"phonelink-e2ee-v1"`，输出 32 字节
+- AEAD：`AES-256-GCM`，IV 12 字节，tag 128-bit，AAD 为 UTF-8 `"PLE2EE1:<ephPub65_b64url>"`
+- 最大信封长度：`16384` 字符
+- 指纹：`SHA-256(rawPub65)` 前 8 字节大写十六进制，格式 `XXXX-XXXX-XXXX-XXXX`
+
+---
+
+## 5. 标准合并上游与验证流程
+
+```bash
+# 1. 拉取上游（若未添加 remote，先替换为实际原始仓库地址）
+git remote add upstream <ORIGINAL_UPSTREAM_REPO_URL> 2>/dev/null || true
+git fetch upstream
+
+# 2. 创建合并分支，合并上游（对照第 2、3 节解决冲突）
+git checkout -b sync/upstream-$(date +%Y%m%d)
+git merge upstream/main
+
+# 3. 核对版本递增：确保 client/app/build.gradle 与 host/app/build.gradle 高于合并前和上游版本
+
+# 4. 本地验证
+npm ci
+npm test
+npm run build
+```
+
+> 注：在 Windows 本机运行 `npm test` 时，上游既有测试 `tests/auth-config.test.js` 的并发加载子进程用例存在 `file://` URL 兼容性问题，可在 Linux / GitHub Actions 中验证完整套件；`tests/e2ee.test.js` 在全平台均应通过。
+
+### 发版流程（GitHub Actions）
+
+本仓库 `.github/workflows/release.yml` 已配置一键构建与发布，支持：
+- 推送 `v*` 标签（如 `git tag v2.6.0 && git push origin v2.6.0`），或
+- 在 GitHub 网页进入 **Actions → Release → Run workflow**，填入 `tag`（如 `v2.6.0`）直接触发。
+
+单次运行会自动产出并发布以下全部资产：
+1. **主力机客户端 APK**：`phonelink-client-v<client_ver>.apk`
+2. **备用机托管端 APK**：`phonelink-host-v<host_ver>.apk`
+3. **激活脚本**：`activate-host.sh`
+4. **多架构 Docker 镜像（`linux/amd64` + `linux/arm64`，已内置最新客户端 APK）**：`ghcr.io/sjnhnp/phonelink:<tag>`（正式版同步更新 `:latest`）
+5. **校验文件**：`SHA256SUMS.txt`
