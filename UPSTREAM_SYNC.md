@@ -45,11 +45,15 @@
   - 确保 `syncHost()` 继续通过 `...status` 透传 `e2eePublicKey` 与 `e2eeClientEnabled`。
   - `onEvent()` 中 `message.event === 'media'` 时保留 `message.data?.error` 告警日志。
 
-### 桥接音频兼容（`bridge/telephony/`）
+### 桥接音频与来电号码兼容（`bridge/telephony/`）
 - **`bridge/telephony/AudioPolicyRoute.java`**
   - 兼容 Android 14 / Xiaomi ROM 在 `I/O handle:` 与 `0x... (...)` 之间附加 `IOProfile name:...;` 等字段的输出头格式。
 - **`bridge/telephony/CallAudio.java`**
   - 针对 `incall_music`（`DIRECT`）仅支持单声道 `0x0001` 的 ROM（如小米 11 Pro Android 14），在立体声落回普通 `voice_tx`（`!selected.incallMusic`）时自动以 `CHANNEL_OUT_MONO` 重开 `AudioTrack` 并重试校验。
+- **`bridge/telephony/ShellPlatform.java` / `CallState.java` / `TelephonyCore.java`**
+  - 通过 `ACTION_PHONE_STATE_CHANGED`（`EXTRA_INCOMING_NUMBER`）实时补充来电号码，过滤 `-1`/`-2`/`-3`/`unknown` 占位值，通话结束后清理旧号码并在空号时从 `content://call_log/calls` 延迟回填真实号码。
+- **`server/store.js`**
+  - `observeCall()` 在 `idle` 结束分支及结束 30 秒内的延迟 `idle` 回填中补齐空的 `calls.number`。
 - **`tests/java/AudioPolicyRouteTest.java`**
   - 保留 Android 14 `IOProfile name:incall_music;` 回归测试。
 

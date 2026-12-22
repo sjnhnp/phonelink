@@ -29,6 +29,7 @@ public final class TelephonyCore {
     final CallState signals = new CallState();
     final Object audioLock = new Object();
     boolean audioHadCall;
+    volatile long callStartedAt, callNumberSeq;
     volatile JSONObject imsDisconnectCause;
     volatile long lastSms;
     final String epoch = UUID.randomUUID().toString();
@@ -49,6 +50,25 @@ public final class TelephonyCore {
         lastSms = highestSms();
         IntentFilter incoming = new IntentFilter("android.provider.Telephony.SMS_RECEIVED");
         receivers.add(platform.receive(incoming, (intent, result) -> worker.schedule(this::pollSms, 300, TimeUnit.MILLISECONDS)));
+        IntentFilter phoneState = new IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED);
+        receivers.add(platform.receive(phoneState, (intent, result) -> {
+            String stateStr = intent.getStringExtra(TelephonyManager.EXTRA_STATE);
+            String num = CallState.cleanNumber(intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER));
+            if (!num.isEmpty() && !TelephonyManager.EXTRA_STATE_IDLE.equals(stateStr)) {
+                boolean updated = false;
+                JSONObject snapshot;
+                synchronized (signals) {
+                    if (!num.equals(signals.number)) {
+                        signals.number = num;
+                        signals.at = System.currentTimeMillis();
+                        call = callSnapshot();
+                        updated = true;
+                    }
+                    snapshot = call;
+                }
+                if (updated) emit("call", snapshot);
+            }
+        }));
         phone.listen(new PhoneStateListener() {
             @Override public void onCallStateChanged(int value, String number) {
                 synchronized (signals) { signals.coarse(value, number); call = callSnapshot(); }
@@ -174,16 +194,69 @@ public final class TelephonyCore {
         if (publish) emit("call", call);
         boolean live = !Arrays.asList("idle", "unknown", "disconnected", "disconnecting").contains(call.optString("phase")) || !call.optString("state").equals("idle");
         boolean prepare = false, stop = false;
+        long endedSeq = 0L, startedAt = 0L;
+        String endedNumber = "";
         synchronized (audioLock) {
-            if (live && !audioHadCall) { audioHadCall = true; prepare = events != null; }
-            if (!live && audioHadCall) { audioHadCall = false; stop = true; }
+            if (live && !audioHadCall) {
+                audioHadCall = true;
+                callStartedAt = System.currentTimeMillis();
+                callNumberSeq++;
+                prepare = events != null;
+            }
+            if (!live && audioHadCall) {
+                audioHadCall = false;
+                stop = true;
+                endedSeq = callNumberSeq;
+                startedAt = callStartedAt;
+            }
         }
         if (prepare) worker.execute(() -> {
             if (!call.optString("state").equals("idle")) {
                 try { prepareAudio(); } catch (Exception error) { emit("media", json("active", false, "error", error(error))); }
             }
         });
-        if (stop) stopAudio();
+        if (stop) {
+            stopAudio();
+            synchronized (signals) {
+                endedNumber = signals.number;
+                if (callNumberSeq == endedSeq) signals.number = "";
+            }
+            if (endedNumber.isEmpty() && startedAt > 0) {
+                scheduleCallLogBackfill(endedSeq, startedAt, 800, 1);
+            }
+        }
+    }
+
+    void scheduleCallLogBackfill(long endedSeq, long startedAt, long delayMs, int retriesLeft) {
+        worker.schedule(() -> {
+            if (callNumberSeq != endedSeq) return;
+            try {
+                Bundle query = new Bundle();
+                query.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "date DESC LIMIT 1");
+                String found = platform.queryCallLog(new String[]{"number", "date"}, query, cursor -> {
+                    if (!cursor.moveToFirst()) return "";
+                    long date = cursor.isNull(1) ? 0L : cursor.getLong(1);
+                    if (date < startedAt - 15000L) return "";
+                    return CallState.cleanNumber(cursor.isNull(0) ? "" : cursor.getString(0));
+                });
+                if (!found.isEmpty() && callNumberSeq == endedSeq) {
+                    JSONObject snapshot;
+                    synchronized (signals) {
+                        if (callNumberSeq != endedSeq) return;
+                        snapshot = callSnapshot();
+                        snapshot.put("number", found);
+                        snapshot.put("at", System.currentTimeMillis());
+                    }
+                    emit("call", snapshot);
+                    return;
+                }
+            } catch (Exception error) {
+                System.err.println("CallLog backfill failed: " + error(error));
+            }
+            if (retriesLeft > 0 && callNumberSeq == endedSeq) {
+                scheduleCallLogBackfill(endedSeq, startedAt, 1500, retriesLeft - 1);
+            }
+        }, delayMs, TimeUnit.MILLISECONDS);
     }
 
     void prepareAudio() throws Exception {

@@ -426,9 +426,11 @@ export function createStore(dbPath) {
           current
         );
       } else if (call.state === 'idle' && current !== null) {
+        const callNumber = typeof call.number === 'string' ? call.number.trim() : '';
         db.prepare(
           `UPDATE calls
-           SET ended_at = ?, phase = ?, disconnect_cause = ?, precise_disconnect_cause = ?, ims_code = ?,
+           SET number = CASE WHEN number = '' AND ? != '' THEN ? ELSE number END,
+               ended_at = ?, phase = ?, disconnect_cause = ?, precise_disconnect_cause = ?, ims_code = ?,
                subscription_id = COALESCE(subscription_id, ?),
                local_number = CASE WHEN local_number = '' THEN ? ELSE local_number END,
                local_iccid = CASE WHEN local_iccid = '' THEN ? ELSE local_iccid END,
@@ -436,6 +438,8 @@ export function createStore(dbPath) {
                local_profile_id = CASE WHEN local_profile_id = '' THEN ? ELSE local_profile_id END
            WHERE id = ?`
         ).run(
+          callNumber,
+          callNumber,
           now,
           'idle',
           call.disconnectCause ?? null,
@@ -449,6 +453,19 @@ export function createStore(dbPath) {
           current
         );
         activeCalls.delete(hostId);
+      } else if (call.state === 'idle' && current === null) {
+        const callNumber = typeof call.number === 'string' ? call.number.trim() : '';
+        if (callNumber) {
+          db.prepare(
+            `UPDATE calls
+             SET number = ?
+             WHERE id = (
+               SELECT id FROM calls
+               WHERE host_id = ? AND number = '' AND ended_at IS NOT NULL AND ended_at >= ?
+               ORDER BY id DESC LIMIT 1
+             )`
+          ).run(callNumber, hostId, now - 30000);
+        }
       }
       return activeCalls.get(hostId) ?? null;
     },
