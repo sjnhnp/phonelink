@@ -90,10 +90,14 @@ final class NotificationHelper {
     }
 
     static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String detail) {
+        showIncomingCall(ctx, hostId, hostName, number, "", detail);
+    }
+
+    static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String contactName, String detail) {
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm == null) return;
 
-        Intent fullScreenIntent = IncomingCallActivity.createIntent(ctx, hostId, hostName, number, detail);
+        Intent fullScreenIntent = IncomingCallActivity.createIntent(ctx, hostId, hostName, number, contactName, detail);
         PendingIntent fullScreenPi = PendingIntent.getActivity(
             ctx,
             2001,
@@ -119,10 +123,14 @@ final class NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        String displayNum = (number == null || number.isEmpty()) ? "未知号码" : number;
-        String displayText = (detail == null || detail.isEmpty())
+        boolean hasContact = contactName != null && !contactName.trim().isEmpty();
+        String displayNum = hasContact ? contactName.trim() : ((number == null || number.isEmpty()) ? "未知号码" : number);
+        String linePart = (detail == null || detail.isEmpty())
             ? ("线路：" + (hostName != null ? hostName : hostId))
             : detail;
+        String displayText = (hasContact && number != null && !number.isEmpty())
+            ? (number + " · " + linePart)
+            : linePart;
 
         Notification.Builder builder = new Notification.Builder(ctx, CHANNEL_INCOMING_CALL)
             .setSmallIcon(R.drawable.ic_phone)

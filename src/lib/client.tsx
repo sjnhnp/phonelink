@@ -20,6 +20,8 @@ import type {
 } from './types';
 import { playAlertSound } from './sound';
 import { isEncryptedBody, loadStoredE2eeKeys, syncStoredE2eeKeyToNative, tryDecryptBody } from './e2ee';
+import { lookupContactName } from './contacts';
+import { getNativeContactsMap } from './native';
 
 type SmsEventListener = (
   event:
@@ -255,11 +257,22 @@ export function ClientProvider({ children }: { children: ReactNode }) {
           if (msg.t === 'alert') {
             const rawBody = typeof msg.body === 'string' ? msg.body : '';
             const id = `${msg.at}-${Math.random().toString(36).slice(2, 8)}`;
+            let displayTitle = typeof msg.title === 'string' ? msg.title : '';
+            if (msg.kind === 'sms' && typeof msg.number === 'string' && msg.number) {
+              const name = lookupContactName(msg.number, getNativeContactsMap());
+              if (name) displayTitle = displayTitle.replace(msg.number, `${name} (${msg.number})`);
+            } else if (msg.kind === 'incoming_call' && displayTitle.startsWith('来电 · ')) {
+              const num = displayTitle.slice('来电 · '.length).trim();
+              if (num && num !== '未知号码') {
+                const name = lookupContactName(num, getNativeContactsMap());
+                if (name) displayTitle = `来电 · ${name} (${num})`;
+              }
+            }
             const baseItem: AlertItem = {
               id,
               hostId: msg.hostId,
               kind: msg.kind,
-              title: msg.title,
+              title: displayTitle,
               body: rawBody,
               at: msg.at,
               smsId: typeof msg.smsId === 'number' ? msg.smsId : undefined,

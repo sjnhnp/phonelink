@@ -27,6 +27,7 @@ public class IncomingCallActivity extends Activity {
     private static final String EXTRA_HOST_ID = "hostId";
     private static final String EXTRA_HOST_NAME = "hostName";
     private static final String EXTRA_NUMBER = "number";
+    private static final String EXTRA_CONTACT_NAME = "contactName";
     private static final String EXTRA_DETAIL = "detail";
 
     private String hostId;
@@ -46,10 +47,15 @@ public class IncomingCallActivity extends Activity {
     };
 
     static Intent createIntent(Context ctx, String hostId, String hostName, String number, String detail) {
+        return createIntent(ctx, hostId, hostName, number, "", detail);
+    }
+
+    static Intent createIntent(Context ctx, String hostId, String hostName, String number, String contactName, String detail) {
         Intent i = new Intent(ctx, IncomingCallActivity.class);
         i.putExtra(EXTRA_HOST_ID, hostId);
         i.putExtra(EXTRA_HOST_NAME, hostName);
         i.putExtra(EXTRA_NUMBER, number);
+        i.putExtra(EXTRA_CONTACT_NAME, contactName == null ? "" : contactName);
         i.putExtra(EXTRA_DETAIL, detail);
         i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return i;
@@ -100,7 +106,9 @@ public class IncomingCallActivity extends Activity {
         hostId = intent.getStringExtra(EXTRA_HOST_ID);
         String hostName = intent.getStringExtra(EXTRA_HOST_NAME);
         String number = intent.getStringExtra(EXTRA_NUMBER);
+        String contactName = intent.getStringExtra(EXTRA_CONTACT_NAME);
         String detail = intent.getStringExtra(EXTRA_DETAIL);
+        boolean hasContact = contactName != null && !contactName.trim().isEmpty();
 
         int pad = dp(28);
         LinearLayout root = new LinearLayout(this);
@@ -117,7 +125,7 @@ public class IncomingCallActivity extends Activity {
         root.addView(tag);
 
         TextView numView = new TextView(this);
-        numView.setText((number == null || number.isEmpty()) ? "未知号码" : number);
+        numView.setText(hasContact ? contactName.trim() : ((number == null || number.isEmpty()) ? "未知号码" : number));
         numView.setTextColor(Color.WHITE);
         numView.setTextSize(34);
         numView.setTypeface(Typeface.DEFAULT_BOLD);
@@ -127,6 +135,19 @@ public class IncomingCallActivity extends Activity {
         );
         numLp.topMargin = dp(20);
         root.addView(numView, numLp);
+
+        if (hasContact && number != null && !number.isEmpty()) {
+            TextView rawNumView = new TextView(this);
+            rawNumView.setText(number);
+            rawNumView.setTextColor(Color.parseColor("#E2E8F0"));
+            rawNumView.setTextSize(19);
+            rawNumView.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams rawLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            );
+            rawLp.topMargin = dp(8);
+            root.addView(rawNumView, rawLp);
+        }
 
         TextView subView = new TextView(this);
         String lineInfo = (hostName != null && !hostName.isEmpty() ? hostName : hostId);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Check, Copy, Lock, MessageSquarePlus, Phone, RefreshCw, Search, Send, X } from 'lucide-react';
 import { useClient } from '../lib/client';
+import { useContacts } from '../lib/contacts';
 import {
   encryptWithPublicKey,
   getCachedDecryptedBody,
@@ -42,6 +43,7 @@ interface SmsThreadItem {
 export function SmsPage() {
   const navigate = useNavigate();
   const { wsStatus, activeHost, activeHostId, apiFetch, requestHost, onSmsEvent, e2eeVersion } = useClient();
+  const { getContactName } = useContacts();
   const [searchParams, setSearchParams] = useSearchParams();
 
   useEffect(() => {
@@ -224,8 +226,10 @@ export function SmsPage() {
     for (const m of messages) {
       if (qLower) {
         const view = resolveDisplayBody(m.body);
+        const contactName = getContactName(m.number);
         const matches =
           (m.number || '').toLowerCase().includes(qLower) ||
+          contactName.toLowerCase().includes(qLower) ||
           (m.localLabel || '').toLowerCase().includes(qLower) ||
           (m.localNumber || '').toLowerCase().includes(qLower) ||
           (view.decrypted && view.text.toLowerCase().includes(qLower));
@@ -243,7 +247,7 @@ export function SmsPage() {
       }
     }
     return [...map.values()].sort((a, b) => b.latest.date - a.latest.date || b.latest.id - a.latest.id);
-  }, [messages, appliedQ, resolveDisplayBody]);
+  }, [messages, appliedQ, resolveDisplayBody, getContactName]);
 
   // If deep-linked via ?smsId=<id> (from notification), resolve its number to open the thread directly
   useEffect(() => {
@@ -533,9 +537,14 @@ export function SmsPage() {
               <ArrowLeft size={20} />
             </button>
             <div style={{ minWidth: 0 }}>
-              <h1 className="page-header__title mono" style={{ fontSize: 17 }}>
-                {activeThreadNumber || '未知号码'}
+              <h1 className="page-header__title" style={{ fontSize: 17 }}>
+                {getContactName(activeThreadNumber) || activeThreadNumber || '未知号码'}
               </h1>
+              {getContactName(activeThreadNumber) && activeThreadNumber && (
+                <div className="muted mono" style={{ fontSize: 11.5 }}>
+                  {activeThreadNumber}
+                </div>
+              )}
             </div>
           </div>
           <div className="page-header__actions">
@@ -928,8 +937,11 @@ export function SmsPage() {
               >
                 <div className="feed-row__top">
                   <span className="feed-row__title">
-                    <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {t.number || '未知号码'}
+                    <span
+                      className={getContactName(t.number) ? undefined : 'mono'}
+                      style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    >
+                      {getContactName(t.number) || t.number || '未知号码'}
                     </span>
                     <span className="pill">{formatLocalTag(m)}</span>
                     {view.encrypted && (

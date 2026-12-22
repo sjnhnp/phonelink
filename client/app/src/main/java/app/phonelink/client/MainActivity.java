@@ -244,6 +244,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getContactsMap() {
+            return ContactsHelper.getContactsMapJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
         public void logout() {
             runOnUiThread(() -> {
                 ClientConfig cfg = ClientConfig.load(MainActivity.this);
@@ -410,6 +415,9 @@ public class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             perms.add(Manifest.permission.RECORD_AUDIO);
         }
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            perms.add(Manifest.permission.READ_CONTACTS);
+        }
         if (!perms.isEmpty()) {
             requestPermissions(perms.toArray(new String[0]), REQ_PERMISSIONS);
         }
@@ -418,6 +426,12 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_PERMISSIONS) {
+            ContactsHelper.invalidateCache();
+            if (webView != null && checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                webView.post(() -> webView.evaluateJavascript("window.__phonelinkContactsUpdated && window.__phonelinkContactsUpdated();", null));
+            }
+        }
         if (requestCode == REQ_PERMISSIONS && pendingWebPermission != null) {
             PermissionRequest req = pendingWebPermission;
             pendingWebPermission = null;

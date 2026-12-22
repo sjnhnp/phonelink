@@ -28,12 +28,14 @@ interface PhoneLinkNativeBridge {
   setCallAudioActive?: (active: boolean) => void;
   getE2eePrivateKey?: () => string;
   setE2eePrivateKey?: (key: string) => void;
+  getContactsMap?: () => string;
 }
 
 declare global {
   interface Window {
     PhoneLinkNative?: PhoneLinkNativeBridge;
     __phonelinkNativeStatus?: (payload: Partial<NativeStatus>) => void;
+    __phonelinkContactsUpdated?: () => void;
   }
 }
 
@@ -125,6 +127,17 @@ export function setNativeE2eePrivateKey(key: string): void {
   try {
     window.PhoneLinkNative?.setE2eePrivateKey?.(key);
   } catch {}
+}
+
+export function getNativeContactsMap(): Record<string, string> {
+  try {
+    const raw = window.PhoneLinkNative?.getContactsMap?.();
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 export function useNativeBridge(): NativeStatus {

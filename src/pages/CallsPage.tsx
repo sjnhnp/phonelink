@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Filter, MessageSquare, Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, RefreshCw, X } from 'lucide-react';
 import { useClient } from '../lib/client';
+import { useContacts } from '../lib/contacts';
 import { formatRelativeTime } from '../lib/format';
 import type { CallRecord } from '../lib/types';
 
@@ -25,6 +26,7 @@ function formatLocalCallTag(c: CallRecord): string {
 export function CallsPage() {
   const navigate = useNavigate();
   const { activeHost, activeHostId, apiFetch } = useClient();
+  const { getContactName } = useContacts();
   const [searchParams, setSearchParams] = useSearchParams();
   const [filterOpen, setFilterOpen] = useState(false);
   const [calls, setCalls] = useState<CallRecord[]>([]);
@@ -161,6 +163,7 @@ export function CallsPage() {
         <ul className="feed-list">
           {calls.map(c => {
             const missed = c.direction === 'incoming' && Boolean(c.endedAt) && !c.activeAt;
+            const contactName = getContactName(c.number);
             return (
               <li key={c.id} className="feed-row">
                 <div className="feed-row__top">
@@ -172,9 +175,14 @@ export function CallsPage() {
                     ) : (
                       <PhoneOutgoing size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                     )}
-                    <span className="mono" style={missed ? { color: 'var(--danger)' } : undefined}>
-                      {c.number || '未知号码'}
+                    <span className={contactName ? undefined : 'mono'} style={missed ? { color: 'var(--danger)' } : undefined}>
+                      {contactName || c.number || '未知号码'}
                     </span>
+                    {contactName && c.number && (
+                      <span className="mono muted" style={{ fontSize: 12 }}>
+                        {c.number}
+                      </span>
+                    )}
                     <span className="pill">{formatLocalCallTag(c)}</span>
                   </span>
                   <div className="row" style={{ gap: 2 }}>

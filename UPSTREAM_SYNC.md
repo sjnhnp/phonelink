@@ -79,6 +79,9 @@
   - 处理 `alert` 且 `kind === "sms"` 时，实时读取 `ClientConfig.load(this).e2eePrivateKey`，调用 `E2eeCrypto.decryptForNotification(privKey, body)` 后再通知。
 - **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java`**
   - 在 `ringing` 阶段收到后续非空来电号码时，刷新通知与 `IncomingCallActivity` 显示（避免来电页面停留在「未知号码」）。
+  - 使用 `ContactsHelper`（`READ_CONTACTS`）在主力机本地将号码映射为系统通讯录姓名（如「小明」），绝不上传服务器。
+- **`client/app/src/main/java/app/phonelink/client/ContactsHelper.java` / `src/lib/contacts.ts`**
+  - 仅在主力机本地读取通讯录姓名并匹配来电画面、通知、通话记录与短信会话标题。
 - **`client/app/build.gradle`**
   - `versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `15` / `'2.7'`）。
 

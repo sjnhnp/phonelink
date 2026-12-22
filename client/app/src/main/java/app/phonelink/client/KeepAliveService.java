@@ -589,9 +589,15 @@ public class KeepAliveService extends Service {
                         AudioRouteHelper.ensureNormalIfIdle(this);
                         long smsId = msg.optLong("smsId", 0L);
                         String path = smsId > 0 ? ("/sms?smsId=" + smsId) : "/sms";
+                        String sender = msg.optString("number", "");
+                        String contactName = ContactsHelper.lookupName(this, sender);
+                        String displayTitle = title;
+                        if (!contactName.isEmpty() && !sender.isEmpty()) {
+                            displayTitle = title.replace(sender, contactName + " (" + sender + ")");
+                        }
                         String privKey = ClientConfig.load(this).e2eePrivateKey;
                         String displayBody = E2eeCrypto.decryptForNotification(privKey, body);
-                        NotificationHelper.showMessageNotification(this, title, displayBody, path, hostId);
+                        NotificationHelper.showMessageNotification(this, displayTitle, displayBody, path, hostId);
                     }
                 } else if ("host_offline".equals(kind) || "host_online".equals(kind)) {
                     if (config == null || config.notifyOffline) {
@@ -613,13 +619,14 @@ public class KeepAliveService extends Service {
         activeRingingHostId = hostId;
         activeRingingNumber = cleanNumber;
         final String displayNumber = cleanNumber;
+        final String contactName = ContactsHelper.lookupName(this, displayNumber);
         if (alertWakeLock != null) {
             alertWakeLock.acquire(45000L);
         }
-        NotificationHelper.showIncomingCall(this, hostId, hostName, displayNumber, detail);
+        NotificationHelper.showIncomingCall(this, hostId, hostName, displayNumber, contactName, detail);
         mainHandler.post(() -> {
             try {
-                Intent i = IncomingCallActivity.createIntent(this, hostId, hostName, displayNumber, detail);
+                Intent i = IncomingCallActivity.createIntent(this, hostId, hostName, displayNumber, contactName, detail);
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(i);
             } catch (Exception ignored) {
