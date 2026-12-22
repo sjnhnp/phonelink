@@ -98,11 +98,15 @@ final class CallAudio {
                     gate="waiting-profile";
                     if(profileDeadline==0)profileDeadline=System.currentTimeMillis()+3000;
                     if(System.currentTimeMillis()>=nextCheck){
-                        AudioPolicyRoute selected=AudioPolicyRoute.find(ShellPlatform.dumpAudioPolicy(),sessionId);
-                        output=selected.output;outputFlags=selected.flags;profileVerified=selected.injectable();nextCheck=System.currentTimeMillis()+100;
-                        // Some Android 14+ ROMs (e.g. Xiaomi incall_music DIRECT) only advertise mono (0x0001),
-                        // causing stereo tracks to fall back onto ordinary voice_tx (0x0000).
-                        if(!profileVerified && selected.output>=0 && !selected.incallMusic && !triedMono){
+                        String dump=ShellPlatform.dumpAudioPolicy();
+                        AudioPolicyRoute selected=AudioPolicyRoute.find(dump,sessionId);
+                        output=selected.output;outputFlags=selected.flags;
+                        boolean incallRouted=AudioPolicyRoute.hasRoutedIncallMusic(dump);
+                        // On ROMs where incall_music has no route to TELEPHONY_TX (e.g. Android 14 voice_tx-only XML),
+                        // accept active voice_tx directly routed to AUDIO_DEVICE_OUT_TELEPHONY_TX.
+                        profileVerified=selected.injectable() || (!incallRouted && selected.active && selected.telephony);
+                        nextCheck=System.currentTimeMillis()+100;
+                        if(!profileVerified && incallRouted && selected.output>=0 && !selected.incallMusic && !triedMono){
                             triedMono=true;
                             synchronized(this){if(!running)return;releaseTrack(track);track=null;useMono=true;track=openTrack(preferredTx,true);txReopens++;}
                             profileDeadline=System.currentTimeMillis()+3000;
@@ -110,7 +114,7 @@ final class CallAudio {
                             System.out.println("TX_MONO_FALLBACK prevOutput="+output+" prevFlags="+Integer.toHexString(outputFlags)+" session="+sessionId);
                             continue;
                         }
-                        if(profileVerified)System.out.println("TX_PROFILE session="+sessionId+" output="+output+" flags="+Integer.toHexString(outputFlags)+" mono="+useMono+" reopens="+txReopens);
+                        if(profileVerified)System.out.println("TX_PROFILE session="+sessionId+" output="+output+" flags="+Integer.toHexString(outputFlags)+" mono="+useMono+" incallRouted="+incallRouted+" reopens="+txReopens);
                     }
                     if(!profileVerified){if(System.currentTimeMillis()>profileDeadline)throw new IOException("INCALL_MUSIC profile missing: output="+output+" flags="+Integer.toHexString(outputFlags)+" mono="+useMono);Thread.sleep(10);continue;}
                 }

@@ -68,6 +68,7 @@ public class KeepAliveService extends Service {
     private volatile boolean destroyed = false;
     private volatile boolean authenticated = false;
     private volatile String activeRingingHostId = null;
+    private volatile String activeRingingNumber = "";
     private volatile Network activeNetwork = null;
     private volatile String activeLinkSignature = null;
     private volatile String lastNotifTitle = "PhoneLink 保活中";
@@ -559,9 +560,12 @@ public class KeepAliveService extends Service {
                     }
                     JSONObject call = host.optJSONObject("call");
                     String newState = call != null ? call.optString("state", "idle") : "idle";
+                    String newNumber = call != null ? call.optString("number", "").trim() : "";
                     String prevState = hostCallStates.put(hostId, newState);
                     if ("ringing".equals(newState) && !"ringing".equals(prevState)) {
-                        triggerIncomingCall(hostId, hostName, call.optString("number", ""), "来电振铃");
+                        triggerIncomingCall(hostId, hostName, newNumber, "来电振铃");
+                    } else if ("ringing".equals(newState) && !newNumber.isEmpty() && !newNumber.equals(activeRingingNumber)) {
+                        triggerIncomingCall(hostId, hostName, newNumber, "来电振铃");
                     } else if (!"ringing".equals(newState) && hostId.equals(activeRingingHostId)) {
                         clearIncomingCall(hostId);
                     }
@@ -578,6 +582,7 @@ public class KeepAliveService extends Service {
 
                 if ("incoming_call".equals(kind)) {
                     String number = title.replace("来电 · ", "").trim();
+                    if ("未知号码".equals(number)) number = "";
                     triggerIncomingCall(hostId, hostName, number, body);
                 } else if ("sms".equals(kind)) {
                     if (config == null || config.notifySms) {
@@ -601,14 +606,20 @@ public class KeepAliveService extends Service {
 
     private void triggerIncomingCall(String hostId, String hostName, String number, String detail) {
         if (hostId == null || hostId.isEmpty()) return;
+        String cleanNumber = number == null ? "" : number.trim();
+        if (hostId.equals(activeRingingHostId) && cleanNumber.isEmpty() && !activeRingingNumber.isEmpty()) {
+            cleanNumber = activeRingingNumber;
+        }
         activeRingingHostId = hostId;
+        activeRingingNumber = cleanNumber;
+        final String displayNumber = cleanNumber;
         if (alertWakeLock != null) {
             alertWakeLock.acquire(45000L);
         }
-        NotificationHelper.showIncomingCall(this, hostId, hostName, number, detail);
+        NotificationHelper.showIncomingCall(this, hostId, hostName, displayNumber, detail);
         mainHandler.post(() -> {
             try {
-                Intent i = IncomingCallActivity.createIntent(this, hostId, hostName, number, detail);
+                Intent i = IncomingCallActivity.createIntent(this, hostId, hostName, displayNumber, detail);
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(i);
             } catch (Exception ignored) {
@@ -619,6 +630,7 @@ public class KeepAliveService extends Service {
     private void clearIncomingCall(String hostId) {
         if (hostId == null || hostId.equals(activeRingingHostId)) {
             activeRingingHostId = null;
+            activeRingingNumber = "";
         }
         NotificationHelper.cancelIncomingCall(this);
         if (alertWakeLock != null && alertWakeLock.isHeld()) {

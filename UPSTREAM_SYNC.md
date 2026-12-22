@@ -48,8 +48,9 @@
 ### 桥接音频与来电号码兼容（`bridge/telephony/`）
 - **`bridge/telephony/AudioPolicyRoute.java`**
   - 兼容 Android 14 / Xiaomi ROM 在 `I/O handle:` 与 `0x... (...)` 之间附加 `IOProfile name:...;` 等字段的输出头格式。
+  - 新增 `hasRoutedIncallMusic(dump)`：识别 `incall_music` 无 `TELEPHONY_TX` 路由的 ROM（如 `<route sink="Telephony Tx" sources="voice_tx"/>`）。
 - **`bridge/telephony/CallAudio.java`**
-  - 针对 `incall_music`（`DIRECT`）仅支持单声道 `0x0001` 的 ROM（如小米 11 Pro Android 14），在立体声落回普通 `voice_tx`（`!selected.incallMusic`）时自动以 `CHANNEL_OUT_MONO` 重开 `AudioTrack` 并重试校验。
+  - 有 `incall_music -> TELEPHONY_TX` 路由时维持严格校验（并在立体声落空时自动回退 `CHANNEL_OUT_MONO`）；若 ROM 根本未将 `incall_music` 路由至 `TELEPHONY_TX`，则允许直接放行已处于 `active && telephony` 的 `voice_tx` 输出。
 - **`bridge/telephony/ShellPlatform.java` / `CallState.java` / `TelephonyCore.java`**
   - 通过 `ACTION_PHONE_STATE_CHANGED`（`EXTRA_INCOMING_NUMBER`）实时补充来电号码，过滤 `-1`/`-2`/`-3`/`unknown` 占位值，通话结束后清理旧号码并在空号时从 `content://call_log/calls` 延迟回填真实号码。
   - 兼容 Android 11（API 30）：移除 `AttributionSource` 硬类型依赖、`queryProvider()` 兼容旧版 `query(String, String, ...)` 签名、精确通话监听回退 `ITelephonyRegistry.listenForSubscriber` + `PhoneStateListener` 掩码、短信发送回退 `SmsManager.getSmsManagerForSubscriptionId(subId)`。
@@ -67,7 +68,7 @@
 - **`host/app/src/main/java/app/phonelink/host/MainActivity.java`**
   - 保留 `e2eePublicKey`（可选）输入框、校验与 `SharedPreferences("host")` 保存逻辑，以及本机发送加密指纹展示。
 - **`host/app/build.gradle`**
-  - `minSdk` 为 `30`（Android 11+）；`versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `11` / `'1.10'`）。
+  - `minSdk` 为 `30`（Android 11+）；`versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `12` / `'1.11'`）。
 
 ### 主力机保活壳（`client/`）
 - **`client/app/src/main/java/app/phonelink/client/ClientConfig.java`**
@@ -76,8 +77,10 @@
   - 保留 `NativeBridge` 中的 `getE2eePrivateKey()` 与 `setE2eePrivateKey(String)`。
 - **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java`**
   - 处理 `alert` 且 `kind === "sms"` 时，实时读取 `ClientConfig.load(this).e2eePrivateKey`，调用 `E2eeCrypto.decryptForNotification(privKey, body)` 后再通知。
+- **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java`**
+  - 在 `ringing` 阶段收到后续非空来电号码时，刷新通知与 `IncomingCallActivity` 显示（避免来电页面停留在「未知号码」）。
 - **`client/app/build.gradle`**
-  - `versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `14` / `'2.6'`）。
+  - `versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `15` / `'2.7'`）。
 
 ### 前端 PWA（`src/`）
 - **`src/lib/types.ts`**：`HostState` 保留 `e2eePublicKey?: string; e2eeClientEnabled?: boolean;`。

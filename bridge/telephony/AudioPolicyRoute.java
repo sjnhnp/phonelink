@@ -24,6 +24,59 @@ final class AudioPolicyRoute {
         return active && telephony && incallMusic;
     }
 
+    /** Check whether the ROM actually routes any INCALL_MUSIC output/MixPort to TELEPHONY_TX. */
+    static boolean hasRoutedIncallMusic(String dump) {
+        if (dump == null || dump.isEmpty()) return true;
+        Matcher legacy = Pattern.compile("(?m)^- Output \\d+ dump:").matcher(dump);
+        while (legacy.find()) {
+            int start = legacy.end();
+            Matcher boundary = Pattern.compile("(?m)^- Output \\d+ dump:|^Inputs dump:").matcher(dump);
+            boundary.region(start, dump.length());
+            String block = dump.substring(start, boundary.find() ? boundary.start() : dump.length());
+            Matcher flags = Pattern.compile("(?m)^ Flags ([0-9a-fA-F]+)").matcher(block);
+            if (!flags.find()) continue;
+            int bits = (int) Long.parseLong(flags.group(1), 16);
+            boolean incall = (bits & (INCALL_MUSIC_V12 | INCALL_MUSIC_V13)) != 0;
+            boolean tel = block.contains("type:0x10000,") || block.contains("AUDIO_DEVICE_OUT_TELEPHONY_TX");
+            if (incall && tel) return true;
+        }
+        Matcher modern = Pattern.compile(
+            "(?m)^\\s*\\d+\\. Port ID: \\d+; I/O handle: \\d+;[^\\n]*?\\b0x([0-9a-fA-F]+) \\(([^)]*)\\)"
+        ).matcher(dump);
+        while (modern.find()) {
+            int bits = (int) Long.parseLong(modern.group(1), 16);
+            String flagNames = modern.group(2);
+            int start = modern.end();
+            Matcher boundary = Pattern.compile(
+                "(?m)^\\s*\\d+\\. Port ID: \\d+; I/O handle: \\d+;|^\\s*Inputs \\(\\d+\\):|^\\s*Audio Patches"
+            ).matcher(dump);
+            boundary.region(start, dump.length());
+            String block = dump.substring(start, boundary.find() ? boundary.start() : dump.length());
+            boolean incall = flagNames.contains("AUDIO_OUTPUT_FLAG_INCALL_MUSIC") || (bits & (INCALL_MUSIC_V12 | INCALL_MUSIC_V13)) != 0;
+            boolean tel = block.contains("AUDIO_DEVICE_OUT_TELEPHONY_TX") || block.contains("type:0x10000,");
+            if (incall && tel) return true;
+        }
+        Matcher mixLegacy = Pattern.compile("(?m)^\\s*output \\d+:").matcher(dump);
+        while (mixLegacy.find()) {
+            int start = mixLegacy.end();
+            Matcher boundary = Pattern.compile("(?m)^\\s*output \\d+:|^\\s*- inputs:").matcher(dump);
+            boundary.region(start, dump.length());
+            String block = dump.substring(start, boundary.find() ? boundary.start() : dump.length());
+            if (block.contains("AUDIO_OUTPUT_FLAG_INCALL_MUSIC") && block.contains("AUDIO_DEVICE_OUT_TELEPHONY_TX")) return true;
+        }
+        Matcher mixModern = Pattern.compile("(?m)^\\s*\\d+\\. \"[^\"]+\"; 0x[0-9a-fA-F]+ \\(([^)]*)\\)").matcher(dump);
+        while (mixModern.find()) {
+            String flagNames = mixModern.group(1);
+            if (!flagNames.contains("AUDIO_OUTPUT_FLAG_INCALL_MUSIC")) continue;
+            int start = mixModern.end();
+            Matcher boundary = Pattern.compile("(?m)^\\s*\\d+\\. \"[^\"]+\"; 0x|^\\s*- Input MixPorts").matcher(dump);
+            boundary.region(start, dump.length());
+            String block = dump.substring(start, boundary.find() ? boundary.start() : dump.length());
+            if (block.contains("AUDIO_DEVICE_OUT_TELEPHONY_TX")) return true;
+        }
+        return !dump.contains("AUDIO_OUTPUT_FLAG_INCALL_MUSIC");
+    }
+
     static AudioPolicyRoute find(String dump, int session) {
         if (dump == null || dump.isEmpty()) return new AudioPolicyRoute(-1, 0, false, false, false);
         AudioPolicyRoute v12 = findLegacy(dump, session);
