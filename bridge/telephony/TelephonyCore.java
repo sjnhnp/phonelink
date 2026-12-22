@@ -655,7 +655,9 @@ public final class TelephonyCore {
         markAttempt(id);
         if (op.equals("send")) {
             int subId = requireActiveSubscription(args, true);
-            SmsManager sms = platform.context.getSystemService(SmsManager.class).createForSubscriptionId(subId);
+            SmsManager sms = Build.VERSION.SDK_INT >= 31
+                ? platform.context.getSystemService(SmsManager.class).createForSubscriptionId(subId)
+                : SmsManager.getSmsManagerForSubscriptionId(subId);
             ArrayList<String> parts = sms.divideMessage(Wire.body(args));
             ArrayList<PendingIntent> sent = new ArrayList<>(), delivered = new ArrayList<>();
             for (int i = 0; i < parts.size(); i++) { sent.add(receipt(sentAction, id, i, parts.size())); delivered.add(receipt(deliveredAction, id, i, parts.size())); }

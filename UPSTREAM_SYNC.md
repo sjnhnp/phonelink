@@ -52,6 +52,7 @@
   - 针对 `incall_music`（`DIRECT`）仅支持单声道 `0x0001` 的 ROM（如小米 11 Pro Android 14），在立体声落回普通 `voice_tx`（`!selected.incallMusic`）时自动以 `CHANNEL_OUT_MONO` 重开 `AudioTrack` 并重试校验。
 - **`bridge/telephony/ShellPlatform.java` / `CallState.java` / `TelephonyCore.java`**
   - 通过 `ACTION_PHONE_STATE_CHANGED`（`EXTRA_INCOMING_NUMBER`）实时补充来电号码，过滤 `-1`/`-2`/`-3`/`unknown` 占位值，通话结束后清理旧号码并在空号时从 `content://call_log/calls` 延迟回填真实号码。
+  - 兼容 Android 11（API 30）：移除 `AttributionSource` 硬类型依赖、`queryProvider()` 兼容旧版 `query(String, String, ...)` 签名、精确通话监听回退 `ITelephonyRegistry.listenForSubscriber` + `PhoneStateListener` 掩码、短信发送回退 `SmsManager.getSmsManagerForSubscriptionId(subId)`。
 - **`server/store.js`**
   - `observeCall()` 在 `idle` 结束分支及结束 30 秒内的延迟 `idle` 回填中补齐空的 `calls.number`。
 - **`tests/java/AudioPolicyRouteTest.java`**
@@ -66,7 +67,7 @@
 - **`host/app/src/main/java/app/phonelink/host/MainActivity.java`**
   - 保留 `e2eePublicKey`（可选）输入框、校验与 `SharedPreferences("host")` 保存逻辑，以及本机发送加密指纹展示。
 - **`host/app/build.gradle`**
-  - `versionCode` 与 `versionName` 必须**严格递增**（高于上游和本 Fork 上一版本；当前 Fork 版本 `10` / `'1.9'`）。
+  - `minSdk` 为 `30`（Android 11+）；`versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `11` / `'1.10'`）。
 
 ### 主力机保活壳（`client/`）
 - **`client/app/src/main/java/app/phonelink/client/ClientConfig.java`**

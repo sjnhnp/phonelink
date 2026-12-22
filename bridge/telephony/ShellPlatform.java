@@ -21,12 +21,12 @@ final class ShellPlatform {
     final String callingPackage;
     final Context context;
     final Object activityManager;
-    final AttributionSource attribution;
+    final Object attribution;
     ShellPlatform() throws Exception {
         if(instrumentedContext==null)throw new SecurityException("Shell permission adoption required");
         context=instrumentedContext;
         callingPackage=context.getPackageName();
-        attribution=context.getAttributionSource();
+        attribution=Build.VERSION.SDK_INT>=31?context.getClass().getMethod("getAttributionSource").invoke(context):null;
         activityManager=Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
     }
     interface CursorReader<T> { T read(Cursor cursor) throws Exception; }
@@ -87,13 +87,22 @@ final class ShellPlatform {
         });
         Object registry = getBinderService("telephony.registry", "com.android.internal.telephony.ITelephonyRegistry$Stub");
         if (registry == null) throw new IllegalStateException("telephony.registry unavailable");
-        Class<?> callback = Class.forName("android.telephony.TelephonyCallback");
-        int[] events = {
-            callback.getField("EVENT_PRECISE_CALL_STATE_CHANGED").getInt(null),
-            callback.getField("EVENT_CALL_DISCONNECT_CAUSE_CHANGED").getInt(null),
-            callback.getField("EVENT_IMS_CALL_DISCONNECT_CAUSE_CHANGED").getInt(null)
-        };
-        invokeRegistryListen(registry, listenerType, subId, listener, events);
+        if (Build.VERSION.SDK_INT >= 31) {
+            Class<?> callback = Class.forName("android.telephony.TelephonyCallback");
+            int[] events = {
+                callback.getField("EVENT_PRECISE_CALL_STATE_CHANGED").getInt(null),
+                callback.getField("EVENT_CALL_DISCONNECT_CAUSE_CHANGED").getInt(null),
+                callback.getField("EVENT_IMS_CALL_DISCONNECT_CAUSE_CHANGED").getInt(null)
+            };
+            invokeRegistryListen(registry, listenerType, subId, listener, events);
+        } else {
+            int mask = phoneStateListenMask(
+                "LISTEN_PRECISE_CALL_STATE",
+                "LISTEN_CALL_DISCONNECT_CAUSES",
+                "LISTEN_IMS_CALL_DISCONNECT_CAUSES"
+            );
+            invokeRegistryListenLegacy(registry, listenerType, subId, listener, mask);
+        }
         return listener;
     }
 
@@ -102,8 +111,42 @@ final class ShellPlatform {
         try {
             Class<?> listenerType = Class.forName("com.android.internal.telephony.IPhoneStateListener");
             Object registry = getBinderService("telephony.registry", "com.android.internal.telephony.ITelephonyRegistry$Stub");
-            if (registry != null) invokeRegistryListen(registry, listenerType, subId, listener, new int[0]);
+            if (registry != null) {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    invokeRegistryListen(registry, listenerType, subId, listener, new int[0]);
+                } else {
+                    invokeRegistryListenLegacy(registry, listenerType, subId, listener, 0);
+                }
+            }
         } catch (Exception ignored) {}
+    }
+
+    private int phoneStateListenMask(String... fieldNames) {
+        int mask = 0;
+        Class<?> psl = android.telephony.PhoneStateListener.class;
+        for (String name : fieldNames) {
+            try {
+                Field f = psl.getField(name);
+                mask |= f.getInt(null);
+            } catch (Throwable ignored) {}
+        }
+        return mask;
+    }
+
+    private void invokeRegistryListenLegacy(Object registry, Class<?> listenerType, int subId, Object listener, int events) throws Exception {
+        for (Method m : registry.getClass().getMethods()) {
+            if (!m.getName().equals("listenForSubscriber")) continue;
+            Class<?>[] p = m.getParameterTypes();
+            if (p.length == 6 && p[0] == int.class && p[1] == String.class && p[2] == String.class && p[3] == listenerType) {
+                m.invoke(registry, subId, callingPackage, null, listener, events, true);
+                return;
+            }
+            if (p.length == 5 && p[0] == int.class && p[1] == String.class && p[2] == listenerType) {
+                m.invoke(registry, subId, callingPackage, listener, events, true);
+                return;
+            }
+        }
+        throw new NoSuchMethodException("ITelephonyRegistry.listenForSubscriber (5 or 6 params)");
     }
 
     private void invokeRegistryListen(Object registry, Class<?> listenerType, int subId, Object listener, int[] events) throws Exception {
@@ -360,10 +403,24 @@ final class ShellPlatform {
         if (holder == null) throw new IllegalStateException(authority + " Provider unavailable");
         try {
             Object provider = holder.getClass().getField("provider").get(holder);
-            Method method = provider.getClass().getMethod("query", AttributionSource.class, Uri.class, String[].class, Bundle.class, Class.forName("android.os.ICancellationSignal"));
-            try (Cursor cursor = (Cursor) method.invoke(provider, attribution, uri, columns, query, null)) {
-                if (cursor == null) throw new IllegalStateException(authority + " query returned null");
-                return reader.read(cursor);
+            Class<?> cancelType = Class.forName("android.os.ICancellationSignal");
+            Cursor cursor;
+            if (Build.VERSION.SDK_INT >= 31 && attribution != null) {
+                Class<?> attrType = Class.forName("android.content.AttributionSource");
+                Method method = provider.getClass().getMethod("query", attrType, Uri.class, String[].class, Bundle.class, cancelType);
+                cursor = (Cursor) method.invoke(provider, attribution, uri, columns, query, null);
+            } else {
+                try {
+                    Method method = provider.getClass().getMethod("query", String.class, String.class, Uri.class, String[].class, Bundle.class, cancelType);
+                    cursor = (Cursor) method.invoke(provider, callingPackage, null, uri, columns, query, null);
+                } catch (NoSuchMethodException fallback) {
+                    Method method = provider.getClass().getMethod("query", String.class, Uri.class, String[].class, Bundle.class, cancelType);
+                    cursor = (Cursor) method.invoke(provider, callingPackage, uri, columns, query, null);
+                }
+            }
+            try (Cursor c = cursor) {
+                if (c == null) throw new IllegalStateException(authority + " query returned null");
+                return reader.read(c);
             }
         } finally {
             activityManager.getClass().getMethod("removeContentProviderExternalAsUser", String.class, IBinder.class, int.class)
