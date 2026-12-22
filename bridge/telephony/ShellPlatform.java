@@ -480,7 +480,7 @@ final class ShellPlatform {
             .invoke(activityManager, null, callingPackage, null, "phone-telephony", receiver, filter, null, 0, 0);
         return receiver;
     }
-    static String dumpAudioPolicy() throws Exception {
+    static String dumpService(String serviceName) throws Exception {
         android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
         java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
         java.util.concurrent.atomic.AtomicReference<Exception> failure = new java.util.concurrent.atomic.AtomicReference<>();
@@ -488,22 +488,47 @@ final class ShellPlatform {
             try (java.io.InputStream input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
                 byte[] buffer = new byte[8192]; int count;
                 while ((count = input.read(buffer)) != -1) {
-                    if (bytes.size() + count > 1048576) throw new java.io.IOException("Audio policy dump too large");
+                    if (bytes.size() + count > 1048576) throw new java.io.IOException(serviceName + " dump too large");
                     bytes.write(buffer, 0, count);
                 }
             } catch (Exception error) { failure.set(error); }
-        }, "telephony-policy-read");
+        }, "telephony-dump-read");
         reader.setDaemon(true); reader.start();
         try {
-            android.os.IBinder service = (android.os.IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "media.audio_policy");
-            if (service == null) throw new java.io.IOException("Audio policy service unavailable");
+            android.os.IBinder service = (android.os.IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, serviceName);
+            if (service == null) throw new java.io.IOException(serviceName + " service unavailable");
             service.dumpAsync(pipe[1].getFileDescriptor(), new String[0]); pipe[1].close(); reader.join(2000);
-            if (reader.isAlive()) throw new java.io.IOException("Audio policy dump timeout");
+            if (reader.isAlive()) throw new java.io.IOException(serviceName + " dump timeout");
             if (failure.get() != null) throw failure.get();
             return new String(bytes.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
         } finally {
             try { pipe[1].close(); } catch (Exception ignored) {}
             try { pipe[0].close(); } catch (Exception ignored) {}
         }
+    }
+
+    static String dumpAudioPolicy() throws Exception {
+        return dumpService("media.audio_policy");
+    }
+
+    static String readRingingNumberFromRegistry() {
+        try {
+            String dump = dumpService("telephony.registry");
+            int lastState = -1;
+            for (String line : dump.split("\\r?\\n")) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("mCallState=")) {
+                    try {
+                        lastState = Integer.parseInt(trimmed.substring("mCallState=".length()).trim());
+                    } catch (NumberFormatException ignored) {
+                        lastState = -1;
+                    }
+                } else if (trimmed.startsWith("mCallIncomingNumber=") && (lastState == 1 || lastState == 2)) {
+                    String num = CallState.cleanNumber(trimmed.substring("mCallIncomingNumber=".length()));
+                    if (!num.isEmpty()) return num;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
     }
 }

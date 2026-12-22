@@ -28,7 +28,7 @@ public final class TelephonyCore {
     volatile JSONObject call;
     final CallState signals = new CallState();
     final Object audioLock = new Object();
-    boolean audioHadCall;
+    volatile boolean audioHadCall;
     volatile long callStartedAt, callNumberSeq;
     volatile JSONObject imsDisconnectCause;
     volatile long lastSms;
@@ -210,11 +210,17 @@ public final class TelephonyCore {
                 startedAt = callStartedAt;
             }
         }
-        if (prepare) worker.execute(() -> {
-            if (!call.optString("state").equals("idle")) {
-                try { prepareAudio(); } catch (Exception error) { emit("media", json("active", false, "error", error(error))); }
+        if (prepare) {
+            final long liveSeq = callNumberSeq;
+            worker.execute(() -> {
+                if (!call.optString("state").equals("idle")) {
+                    try { prepareAudio(); } catch (Exception error) { emit("media", json("active", false, "error", error(error))); }
+                }
+            });
+            if (signals.number == null || signals.number.isEmpty()) {
+                scheduleRegistryNumberLookup(liveSeq, 0, 2);
             }
-        });
+        }
         if (stop) {
             stopAudio();
             synchronized (signals) {
@@ -225,6 +231,32 @@ public final class TelephonyCore {
                 scheduleCallLogBackfill(endedSeq, startedAt, 800, 1);
             }
         }
+    }
+
+    void scheduleRegistryNumberLookup(long liveSeq, long delayMs, int retriesLeft) {
+        worker.schedule(() -> {
+            if (callNumberSeq != liveSeq || !audioHadCall) return;
+            synchronized (signals) {
+                if (!signals.number.isEmpty()) return;
+            }
+            String found = ShellPlatform.readRingingNumberFromRegistry();
+            if (!found.isEmpty()) {
+                JSONObject snapshot = null;
+                synchronized (signals) {
+                    if (callNumberSeq == liveSeq && audioHadCall && signals.number.isEmpty()) {
+                        signals.number = found;
+                        signals.at = System.currentTimeMillis();
+                        call = callSnapshot();
+                        snapshot = call;
+                    }
+                }
+                if (snapshot != null) emit("call", snapshot);
+                return;
+            }
+            if (retriesLeft > 0 && callNumberSeq == liveSeq && audioHadCall) {
+                scheduleRegistryNumberLookup(liveSeq, 250, retriesLeft - 1);
+            }
+        }, delayMs, TimeUnit.MILLISECONDS);
     }
 
     void scheduleCallLogBackfill(long endedSeq, long startedAt, long delayMs, int retriesLeft) {

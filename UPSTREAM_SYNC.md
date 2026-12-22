@@ -52,7 +52,7 @@
 - **`bridge/telephony/CallAudio.java`**
   - 有 `incall_music -> TELEPHONY_TX` 路由时维持严格校验（并在立体声落空时自动回退 `CHANNEL_OUT_MONO`）；若 ROM 根本未将 `incall_music` 路由至 `TELEPHONY_TX`，则允许直接放行已处于 `active && telephony` 的 `voice_tx` 输出。
 - **`bridge/telephony/ShellPlatform.java` / `CallState.java` / `TelephonyCore.java`**
-  - 通过 `ACTION_PHONE_STATE_CHANGED`（`EXTRA_INCOMING_NUMBER`）实时补充来电号码，过滤 `-1`/`-2`/`-3`/`unknown` 占位值，通话结束后清理旧号码并在空号时从 `content://call_log/calls` 延迟回填真实号码。
+  - 通过 `ACTION_PHONE_STATE_CHANGED`（`EXTRA_INCOMING_NUMBER`）与 `telephony.registry` Binder dump（`mCallIncomingNumber`）实时获取响铃号码，过滤 `-1`/`-2`/`-3`/`unknown` 占位值，通话结束后清理旧号码并在空号时从 `content://call_log/calls` 延迟回填真实号码。
   - 兼容 Android 11（API 30）：移除 `AttributionSource` 硬类型依赖、`queryProvider()` 兼容旧版 `query(String, String, ...)` 签名、精确通话监听回退 `ITelephonyRegistry.listenForSubscriber` + `PhoneStateListener` 掩码、短信发送回退 `SmsManager.getSmsManagerForSubscriptionId(subId)`。
 - **`server/store.js`**
   - `observeCall()` 在 `idle` 结束分支及结束 30 秒内的延迟 `idle` 回填中补齐空的 `calls.number`。
@@ -68,7 +68,7 @@
 - **`host/app/src/main/java/app/phonelink/host/MainActivity.java`**
   - 保留 `e2eePublicKey`（可选）输入框、校验与 `SharedPreferences("host")` 保存逻辑，以及本机发送加密指纹展示。
 - **`host/app/build.gradle`**
-  - `minSdk` 为 `30`（Android 11+）；`versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `12` / `'1.11'`）。
+  - `minSdk` 为 `30`（Android 11+）；`versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `13` / `'1.12'`）。
 
 ### 主力机保活壳（`client/`）
 - **`client/app/src/main/java/app/phonelink/client/ClientConfig.java`**
