@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Delete, Mic, MicOff, Phone, PhoneCall, PhoneOff, RefreshCw, Volume2, VolumeX } from 'lucide-react';
 import { useClient } from '../lib/client';
+import { useContacts } from '../lib/contacts';
 import { useCellularAudio } from '../lib/audio';
 import { callLabel, type HostCommand, type SwitchProfileResult } from '../lib/types';
 import { ProfilePicker } from '../components/ProfilePicker';
@@ -23,6 +24,7 @@ const DIAL_KEYS: Array<{ k: string; sub: string }> = [
 
 export function Dialer() {
   const { wsStatus, hosts, activeHost, activeHostId, setActiveHostId, apiFetch, requestHost } = useClient();
+  const { getContactName } = useContacts();
   const [searchParams, setSearchParams] = useSearchParams();
   const audio = useCellularAudio();
   const [number, setNumber] = useState('');
@@ -173,7 +175,21 @@ export function Dialer() {
       {inCall && (
         <section className="call-stage">
           <span className="pill pill--ok">{callLabel(call)}</span>
-          <div className="call-stage__number mono">{call.number || '通话中'}</div>
+          {(() => {
+            const contactName = getContactName(call.number);
+            return (
+              <>
+                <div className={`call-stage__number${contactName ? '' : ' mono'}`}>
+                  {contactName || call.number || '通话中'}
+                </div>
+                {contactName && call.number && (
+                  <p className="muted mono" style={{ marginTop: -4 }}>
+                    {call.number}
+                  </p>
+                )}
+              </>
+            );
+          })()}
           {activeCallProfile && (
             <p className="muted">
               {activeCallProfile.label} · {activeCallProfile.phoneNumber || ''}

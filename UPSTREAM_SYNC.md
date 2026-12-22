@@ -83,7 +83,7 @@
 - **`client/app/src/main/java/app/phonelink/client/ContactsHelper.java` / `src/lib/contacts.ts`**
   - 仅在主力机本地读取通讯录姓名并匹配来电画面、通知、通话记录与短信会话标题。
 - **`client/app/build.gradle`**
-  - `versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `15` / `'2.7'`）。
+  - `versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `16` / `'2.8'`）。
 
 ### 前端 PWA（`src/`）
 - **`src/lib/types.ts`**：`HostState` 保留 `e2eePublicKey?: string; e2eeClientEnabled?: boolean;`。

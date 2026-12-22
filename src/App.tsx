@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom';
 import { History, MessageSquare, Phone, Settings, X } from 'lucide-react';
 import { ClientProvider, useClient } from './lib/client';
+import { useContacts } from './lib/contacts';
 import { CellularAudioProvider, useCellularAudio } from './lib/audio';
 import { applyTheme, getInitialTheme, type ThemeMode } from './lib/theme';
 import { syncNativeTheme } from './lib/native';
@@ -85,6 +86,7 @@ function LoginGate() {
 function Shell() {
   const navigate = useNavigate();
   const { authState, activeHost, activeHostId, setActiveHostId, alerts, dismissAlert } = useClient();
+  const { getContactName } = useContacts();
   const audio = useCellularAudio();
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
 
@@ -109,7 +111,9 @@ function Shell() {
         <div className="active-call-bar" role="status" onClick={() => navigate('/')}>
           <span>
             {audio.phase === 'connecting' ? '正在建立通话音频…' : '通话中'}
-            {activeHost?.call.number ? ` · ${activeHost.call.number}` : ''}
+            {activeHost?.call.number
+              ? ` · ${getContactName(activeHost.call.number) || activeHost.call.number}`
+              : ''}
           </span>
           <button
             className="btn btn--danger btn--sm"

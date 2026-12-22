@@ -244,6 +244,19 @@ export function ClientProvider({ children }: { children: ReactNode }) {
               next[idx] = msg.host;
               return next;
             });
+            const call = msg.host.call;
+            if (call && call.state === 'ringing' && typeof call.number === 'string' && call.number.trim()) {
+              const num = call.number.trim();
+              const name = lookupContactName(num, getNativeContactsMap());
+              const updatedTitle = name ? `来电 · ${name} (${num})` : `来电 · ${num}`;
+              setAlerts(prev =>
+                prev.map(a =>
+                  a.kind === 'incoming_call' && a.hostId === msg.hostId && a.title !== updatedTitle
+                    ? { ...a, title: updatedTitle, number: num }
+                    : a
+                )
+              );
+            }
             return;
           }
           if (msg.t === 'sms' && msg.message) {

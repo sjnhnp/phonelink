@@ -89,6 +89,7 @@ public class MainActivity extends Activity {
             statusReceiverRegistered = true;
         }
         pushNativeStatusToWeb();
+        pushContactsUpdatedToWeb();
     }
 
     @Override
@@ -174,6 +175,7 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 pushNativeStatusToWeb();
+                pushContactsUpdatedToWeb();
             }
         });
 
@@ -193,6 +195,14 @@ public class MainActivity extends Activity {
             FrameLayout.LayoutParams.MATCH_PARENT
         ));
         setContentView(root);
+    }
+
+    private void pushContactsUpdatedToWeb() {
+        if (webView == null) return;
+        ContactsHelper.invalidateCache();
+        webView.post(() ->
+            webView.evaluateJavascript("window.__phonelinkContactsUpdated && window.__phonelinkContactsUpdated();", null)
+        );
     }
 
     private void pushNativeStatusToWeb() {
