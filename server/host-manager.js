@@ -452,6 +452,9 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
         } else if (message.event === 'media_diagnostics') {
           entry.mediaDiagnostics = { ...validateDeviceAudio(message.data), at: Date.now() };
         } else if (message.event === 'media') {
+          if (message.data?.error) {
+            console.warn(`[host:${hostId}] media error:`, message.data.error);
+          }
           for (const listener of entry.connectionListeners) listener(message.data?.active === true);
         } else if (message.event === 'sms') {
           storeSms(entry, message.data, true);

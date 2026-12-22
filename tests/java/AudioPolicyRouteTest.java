@@ -36,6 +36,21 @@ public class AudioPolicyRouteTest {
             throw new AssertionError("Inactive client must not be injectable");
         }
 
-        System.out.println("AudioPolicyRouteTest PASSED (Android 12 + Android 13 HyperOS)");
+        String mi14 = ""
+            + "  5. Port ID: 12; I/O handle: 73; IOProfile name:incall_music; Latency: 40; 0x10001 (AUDIO_OUTPUT_FLAG_DIRECT|AUDIO_OUTPUT_FLAG_INCALL_MUSIC)\n"
+            + "     AUDIO_FORMAT_PCM_16_BIT; 16000; Channel mask: 0x3\n"
+            + "     Devices: {AUDIO_DEVICE_OUT_TELEPHONY_TX, @:}\n"
+            + "     Global active count: 1\n"
+            + "   - AudioTrack clients (1):\n"
+            + "      1. Port ID: 43; Session ID: 513; uid 10529; State: Active\n"
+            + "         AUDIO_FORMAT_PCM_16_BIT; 16000; Channel mask: 0x3\n"
+            + " Inputs (0):\n";
+
+        AudioPolicyRoute r14 = AudioPolicyRoute.find(mi14, 513);
+        if (r14.output != 73 || !r14.injectable()) {
+            throw new AssertionError("Android 14 IOProfile name INCALL_MUSIC route failed: out=" + r14.output + " flags=" + Integer.toHexString(r14.flags));
+        }
+
+        System.out.println("AudioPolicyRouteTest PASSED (Android 12 + Android 13 HyperOS + Android 14 IOProfile)");
     }
 }

@@ -15,7 +15,7 @@ final class CallAudio {
     final AudioCounters counters=new AudioCounters();
     volatile String gate="waiting-route";
     volatile int mode, route=-1, output=-1, outputFlags, sessionId=-1, txReopens;
-    volatile boolean profileVerified;
+    volatile boolean profileVerified, useMono;
     boolean openedInCall;
     AudioDeviceInfo preferredTx;
     volatile boolean running;
@@ -39,21 +39,24 @@ final class CallAudio {
             record=new AudioRecord.Builder().setContext(context).setAudioSource(MediaRecorder.AudioSource.VOICE_DOWNLINK)
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                 .setBufferSizeInBytes(Math.max(4096,AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT))).build();
-            preferredTx=tx;openedInCall=manager.getMode()==AudioManager.MODE_IN_CALL;track=openTrack(tx);
+            preferredTx=tx;openedInCall=manager.getMode()==AudioManager.MODE_IN_CALL;useMono=false;track=openTrack(tx,false);
             // Start VOICE_DOWNLINK before placeCall/acceptRingingCall, with TX muted.
             // It can capture early media immediately; never substitute a microphone source.
             record.startRecording();running=true;
             capture=new Thread(this::capture,"cellular-downlink");playback=new Thread(this::playback,"cellular-uplink");capture.start();playback.start();
         } catch(Exception e) {stop();throw e;}
     }
-    AudioTrack openTrack(AudioDeviceInfo tx) throws Exception {
+    AudioTrack openTrack(AudioDeviceInfo tx, boolean mono) throws Exception {
+        int channelMask=mono?AudioFormat.CHANNEL_OUT_MONO:AudioFormat.CHANNEL_OUT_STEREO;
+        int prefillShorts=mono?1600:3200;
+        int bufferBytes=prefillShorts*2;
         AudioTrack result=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-            .setAudioFormat(new AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setBufferSizeInBytes(6400).setTransferMode(AudioTrack.MODE_STREAM).build();
+            .setAudioFormat(new AudioFormat.Builder().setSampleRate(16000).setChannelMask(channelMask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+            .setBufferSizeInBytes(bufferBytes).setTransferMode(AudioTrack.MODE_STREAM).build();
         try{
             result.setVolume(0f);
             if(!result.setPreferredDevice(tx))throw new IOException("Telephony TX preference rejected");
-            int count=result.write(new short[3200],0,3200,AudioTrack.WRITE_NON_BLOCKING);
+            int count=result.write(new short[prefillShorts],0,prefillShorts,AudioTrack.WRITE_NON_BLOCKING);
             if(count<0)throw new IOException("TX prefill failed: "+count);
             result.play();sessionId=result.getAudioSessionId();return result;
         }catch(Exception error){releaseTrack(result);throw error;}
@@ -74,7 +77,7 @@ final class CallAudio {
         } catch(Exception e) {if(running){stop();ended.accept(e.getMessage());}}
     }
     void playback() {
-        boolean routed=false;long profileDeadline=0,nextCheck=0;
+        boolean routed=false,triedMono=false;long profileDeadline=0,nextCheck=0;
         try {
             while(running) {
                 mode=context.getSystemService(AudioManager.class).getMode();
@@ -82,7 +85,7 @@ final class CallAudio {
                 // A pre-call track remains on ordinary voice_tx even when MODE changes.
                 if(mode==AudioManager.MODE_IN_CALL && !openedInCall){
                     gate="waiting-profile";
-                    synchronized(this){if(!running)return;releaseTrack(track);track=null;track=openTrack(preferredTx);openedInCall=true;txReopens++;}
+                    synchronized(this){if(!running)return;releaseTrack(track);track=null;useMono=false;track=openTrack(preferredTx,false);openedInCall=true;txReopens++;}
                 }
                 AudioDeviceInfo actual=track.getRoutedDevice();route=actual==null?-1:actual.getType();
                 boolean safe=mode==AudioManager.MODE_IN_CALL && route==AudioDeviceInfo.TYPE_TELEPHONY;
@@ -97,15 +100,32 @@ final class CallAudio {
                     if(System.currentTimeMillis()>=nextCheck){
                         AudioPolicyRoute selected=AudioPolicyRoute.find(ShellPlatform.dumpAudioPolicy(),sessionId);
                         output=selected.output;outputFlags=selected.flags;profileVerified=selected.injectable();nextCheck=System.currentTimeMillis()+100;
-                        if(profileVerified)System.out.println("TX_PROFILE session="+sessionId+" output="+output+" flags="+Integer.toHexString(outputFlags)+" reopens="+txReopens);
+                        // Some Android 14+ ROMs (e.g. Xiaomi incall_music DIRECT) only advertise mono (0x0001),
+                        // causing stereo tracks to fall back onto ordinary voice_tx (0x0000).
+                        if(!profileVerified && selected.output>=0 && !selected.incallMusic && !triedMono){
+                            triedMono=true;
+                            synchronized(this){if(!running)return;releaseTrack(track);track=null;useMono=true;track=openTrack(preferredTx,true);txReopens++;}
+                            profileDeadline=System.currentTimeMillis()+3000;
+                            nextCheck=0;
+                            System.out.println("TX_MONO_FALLBACK prevOutput="+output+" prevFlags="+Integer.toHexString(outputFlags)+" session="+sessionId);
+                            continue;
+                        }
+                        if(profileVerified)System.out.println("TX_PROFILE session="+sessionId+" output="+output+" flags="+Integer.toHexString(outputFlags)+" mono="+useMono+" reopens="+txReopens);
                     }
-                    if(!profileVerified){if(System.currentTimeMillis()>profileDeadline)throw new IOException("INCALL_MUSIC profile missing: output="+output+" flags="+Integer.toHexString(outputFlags));Thread.sleep(10);continue;}
+                    if(!profileVerified){if(System.currentTimeMillis()>profileDeadline)throw new IOException("INCALL_MUSIC profile missing: output="+output+" flags="+Integer.toHexString(outputFlags)+" mono="+useMono);Thread.sleep(10);continue;}
                 }
                 routed=true;gate=answered.getAsBoolean()?"open":"waiting-active";track.setVolume(answered.getAsBoolean()?0.65f:0f);
                 byte[] bytes=uplink.poll(20,java.util.concurrent.TimeUnit.MILLISECONDS);
-                short[] stereo=new short[640];boolean injected=bytes!=null && answered.getAsBoolean();
-                if(injected)for(int i=0;i<320;i++)stereo[2*i]=stereo[2*i+1]=(short)((bytes[2*i]&255)|(bytes[2*i+1]<<8));
-                int offset=0;while(running && offset<stereo.length){int count=track.write(stereo,offset,stereo.length-offset,AudioTrack.WRITE_BLOCKING);if(count<=0)throw new IOException("Uplink write failed: "+count);offset+=count;}
+                boolean mono=useMono;
+                short[] samples=new short[mono?320:640];boolean injected=bytes!=null && answered.getAsBoolean();
+                if(injected){
+                    for(int i=0;i<320;i++){
+                        short s=(short)((bytes[2*i]&255)|(bytes[2*i+1]<<8));
+                        if(mono)samples[i]=s;
+                        else samples[2*i]=samples[2*i+1]=s;
+                    }
+                }
+                int offset=0;while(running && offset<samples.length){int count=track.write(samples,offset,samples.length-offset,AudioTrack.WRITE_BLOCKING);if(count<=0)throw new IOException("Uplink write failed: "+count);offset+=count;}
                 if(running && injected)counters.written(bytes);
             }
         } catch(Exception e) {if(running){stop();ended.accept(e.getMessage());}}

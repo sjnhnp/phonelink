@@ -7,7 +7,7 @@
 - **上游基线提交**：`416da1b`（`fix(ci): 移除废弃的 setup-android action...`）
 - **Fork 专属提交起点**：`5755e5b`（`feat: add end-to-end encryption (E2EE) for SMS bodies`）
 - **核心原则**：
-  - 仅在 `host/`、`client/`、`server/`、`src/` 层实现端到端加密（E2EE），**不修改 `bridge/telephony/` 特权进程代码**。
+  - E2EE 仅在 `host/`、`client/`、`server/`、`src/` 层实现（`bridge/telephony/` 中仅保留 Xiaomi Android 14 `AudioPolicyRoute` `IOProfile name:` 兼容与 `CallAudio` `CHANNEL_OUT_MONO` 自动回退两处最小修复）。
   - **私钥永不上传、永不落盘至服务端**（仅存浏览器 `localStorage` 与 `client/` 原生 `SharedPreferences`）。
   - 未配置公钥时必须**向后兼容明文模式**；已配置公钥但加解密失败时必须**失败封闭（fail-closed）**，禁止回退明文上报或误发密文。
   - 不提交 `phonelink部署指南_xp版.md`、`config.yaml`、`*.local.properties`、`.data/` 等本地文件。
@@ -43,6 +43,15 @@
     const alertBody = isEncryptedBody(message.body) ? message.body : message.body.slice(0, 120);
     ```
   - 确保 `syncHost()` 继续通过 `...status` 透传 `e2eePublicKey` 与 `e2eeClientEnabled`。
+  - `onEvent()` 中 `message.event === 'media'` 时保留 `message.data?.error` 告警日志。
+
+### 桥接音频兼容（`bridge/telephony/`）
+- **`bridge/telephony/AudioPolicyRoute.java`**
+  - 兼容 Android 14 / Xiaomi ROM 在 `I/O handle:` 与 `0x... (...)` 之间附加 `IOProfile name:...;` 等字段的输出头格式。
+- **`bridge/telephony/CallAudio.java`**
+  - 针对 `incall_music`（`DIRECT`）仅支持单声道 `0x0001` 的 ROM（如小米 11 Pro Android 14），在立体声落回普通 `voice_tx`（`!selected.incallMusic`）时自动以 `CHANNEL_OUT_MONO` 重开 `AudioTrack` 并重试校验。
+- **`tests/java/AudioPolicyRouteTest.java`**
+  - 保留 Android 14 `IOProfile name:incall_music;` 回归测试。
 
 ### 备用机托管端（`host/`）
 - **`host/app/src/main/java/app/phonelink/host/HostService.java`**
@@ -53,7 +62,7 @@
 - **`host/app/src/main/java/app/phonelink/host/MainActivity.java`**
   - 保留 `e2eePublicKey`（可选）输入框、校验与 `SharedPreferences("host")` 保存逻辑，以及本机发送加密指纹展示。
 - **`host/app/build.gradle`**
-  - `versionCode` 与 `versionName` 必须**严格递增**（高于上游和本 Fork 上一版本；当前 Fork 版本 `9` / `'1.8'`）。
+  - `versionCode` 与 `versionName` 必须**严格递增**（高于上游和本 Fork 上一版本；当前 Fork 版本 `10` / `'1.9'`）。
 
 ### 主力机保活壳（`client/`）
 - **`client/app/src/main/java/app/phonelink/client/ClientConfig.java`**
