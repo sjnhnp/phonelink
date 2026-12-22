@@ -129,9 +129,13 @@ npm run build
 
 ### 发版流程（GitHub Actions）
 
-本仓库 `.github/workflows/release.yml` 已配置一键构建与发布，支持：
-- 推送 `v*` 标签（如 `git tag v2.6.0 && git push origin v2.6.0`），或
-- 在 GitHub 网页进入 **Actions → Release → Run workflow**，填入 `tag`（如 `v2.6.0`）直接触发。
+本仓库 `.github/workflows/release.yml` 已配置单 Job 一键构建与发布（不残留临时 Artifact 附件），支持：
+- 推送 `v*` 标签，或
+- 在 GitHub 网页进入 **Actions → Release → Run workflow**，**`tag` 留空会自动递增 patch 版本号**（首个标签默认为 `v1.0.1`，后续如 `v1.0.2`、`v1.0.3`）。
+
+Android APK 固定签名：
+- `client/app/build.gradle` 与 `host/app/build.gradle` 支持读取环境变量 `PHONELINK_KEYSTORE_PATH` / `PHONELINK_KEYSTORE_PASSWORD` / `PHONELINK_KEY_ALIAS` / `PHONELINK_KEY_PASSWORD` 覆盖 `debug` 签名，避免每次 CI 随机生成签名导致覆盖安装必须先卸载。
+- 在 GitHub Secrets 配置 `ANDROID_KEYSTORE_BASE64`（可选配合 `ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）后自动启用；**严禁将 `.jks` / `.keystore` 提交到仓库**。
 
 单次运行会自动产出并发布以下全部资产：
 1. **主力机客户端 APK**：`phonelink-client-v<client_ver>.apk`

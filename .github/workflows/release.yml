@@ -7,8 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.0)'
-        required: true
+        description: 'Release tag name (留空自动递增 patch 版本号，如 v1.0.1 -> v1.0.2)'
+        required: false
+        default: ''
         type: string
       prerelease:
         description: 'Mark as pre-release'
@@ -26,15 +27,44 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Test, Build APKs & Publish Release
+    name: Test, Build APKs, Release & Push Docker
     runs-on: ubuntu-latest
-    outputs:
-      tag_name: ${{ steps.pkg.outputs.tag_name }}
-      is_prerelease: ${{ steps.pkg.outputs.is_prerelease }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW_TAG="${{ inputs.tag }}"
+          else
+            RAW_TAG="${GITHUB_REF_NAME}"
+          fi
+          RAW_TAG="$(echo "$RAW_TAG" | tr -d '[:space:]')"
+          if [[ -z "$RAW_TAG" ]]; then
+            git fetch --tags --force
+            LATEST="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+            if [[ -z "$LATEST" ]]; then
+              TAG_NAME="v1.0.1"
+            else
+              BASE="${LATEST#v}"
+              IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE"
+              TAG_NAME="v${MAJOR}.${MINOR}.$((PATCH + 1))"
+            fi
+          else
+            TAG_NAME="$RAW_TAG"
+          fi
+          IS_PRE="false"
+          if [[ "${{ inputs.prerelease }}" == "true" || "${TAG_NAME}" == *-* ]]; then
+            IS_PRE="true"
+          fi
+          echo "Resolved release tag: ${TAG_NAME} (prerelease=${IS_PRE})"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -57,6 +87,24 @@ jobs:
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Restore fixed Android signing keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > /tmp/phonelink-signing.jks
+            echo "PHONELINK_KEYSTORE_PATH=/tmp/phonelink-signing.jks" >> "$GITHUB_ENV"
+            echo "PHONELINK_KEYSTORE_PASSWORD=${KEYSTORE_PASS:-phonelink}" >> "$GITHUB_ENV"
+            echo "PHONELINK_KEY_ALIAS=${KEY_ALIAS:-phonelink}" >> "$GITHUB_ENV"
+            echo "PHONELINK_KEY_PASSWORD=${KEY_PASS:-${KEYSTORE_PASS:-phonelink}}" >> "$GITHUB_ENV"
+            echo "Fixed Android signing keystore loaded."
+          else
+            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 is not set; APKs will use ephemeral debug keystore and require uninstalling old builds when upgrading."
+          fi
 
       - name: Run server/web tests and production build
         run: |
@@ -83,11 +131,6 @@ jobs:
         run: |
           CLIENT_VER=$(grep -oE "versionName[[:space:]]+['\"][^'\"]+['\"]" client/app/build.gradle | head -n1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
           HOST_VER=$(grep -oE "versionName[[:space:]]+['\"][^'\"]+['\"]" host/app/build.gradle | head -n1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
-          TAG_NAME="${{ inputs.tag || github.ref_name }}"
-          IS_PRE="false"
-          if [[ "${{ inputs.prerelease }}" == "true" || "${TAG_NAME}" == *-* ]]; then
-            IS_PRE="true"
-          fi
 
           mkdir -p release-assets
           cp client/app/build/outputs/apk/debug/app-debug.apk "release-assets/phonelink-client-v${CLIENT_VER}.apk"
@@ -101,57 +144,37 @@ jobs:
 
           echo "client_ver=${CLIENT_VER}" >> "$GITHUB_OUTPUT"
           echo "host_ver=${HOST_VER}" >> "$GITHUB_OUTPUT"
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
           ls -lh release-assets
 
-      - name: Upload client APK artifact for Docker image
-        uses: actions/upload-artifact@v4
-        with:
-          name: client-apk
-          path: client/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 1
+      - name: Clean up signing keystore file
+        if: always()
+        run: rm -f /tmp/phonelink-signing.jks
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.pkg.outputs.tag_name }}
-          name: PhoneLink ${{ steps.pkg.outputs.tag_name }}
+          tag_name: ${{ steps.ver.outputs.tag_name }}
+          name: PhoneLink ${{ steps.ver.outputs.tag_name }}
           draft: false
-          prerelease: ${{ steps.pkg.outputs.is_prerelease == 'true' }}
+          prerelease: ${{ steps.ver.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           body: |
             ## 安装包与镜像
 
             - **Docker 镜像（`linux/amd64` + `linux/arm64`）**：
               ```bash
-              docker pull ghcr.io/${{ github.repository }}:${{ steps.pkg.outputs.tag_name }}
+              docker pull ghcr.io/${{ github.repository }}:${{ steps.ver.outputs.tag_name }}
               ```
-            - **主力机客户端 APK**：`phonelink-client-v${{ steps.pkg.outputs.client_ver }}.apk`（Android 全厂商保活引导 + 锁屏全屏来电 + WebView 控制台）
-            - **备用机托管端 APK**：`phonelink-host-v${{ steps.pkg.outputs.host_ver }}.apk`（`arm64-v8a`，插卡备用机特权进程；安装后需通过 USB 执行 `adb shell "$(cat activate-host.sh)"` 激活）
+            - **主力机客户端 APK**：`phonelink-client-v${{ steps.pkg.outputs.client_ver }}.apk`
+            - **备用机托管端 APK**：`phonelink-host-v${{ steps.pkg.outputs.host_ver }}.apk`（`arm64-v8a`，Android 11+；更新后需通过 USB 执行 `adb shell "$(cat activate-host.sh)"` 重新激活）
             - **校验文件**：`SHA256SUMS.txt`
 
-            > 所有 Release 产物均在 GitHub Actions 洁净环境中构建，不包含任何私有服务器地址或凭据。
+            > 所有产物均在 `${{ github.repository }}` 的 GitHub Actions 中构建，不包含任何私有服务器地址或凭据。
           files: |
             release-assets/phonelink-client-v*.apk
             release-assets/phonelink-host-v*.apk
             release-assets/activate-host.sh
             release-assets/SHA256SUMS.txt
-
-  publish-docker:
-    name: Build & Push Docker Image (GHCR)
-    needs: build-and-release
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download built client APK into image context
-        uses: actions/download-artifact@v4
-        with:
-          name: client-apk
-          path: client/app/build/outputs/apk/debug
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -172,10 +195,13 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=${{ needs.build-and-release.outputs.tag_name }}
-            type=raw,value=latest,enable=${{ needs.build-and-release.outputs.is_prerelease != 'true' }}
+            type=raw,value=${{ steps.ver.outputs.tag_name }}
+            type=raw,value=latest,enable=${{ steps.ver.outputs.is_prerelease != 'true' }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.ver.outputs.tag_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=MIT
 
       - name: Build and push multi-arch image

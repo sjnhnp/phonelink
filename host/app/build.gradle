@@ -12,6 +12,17 @@ android {
         buildConfigField 'String', 'HOST_ID', groovy.json.JsonOutput.toJson(local.getProperty('hostId', ''))
         buildConfigField 'String', 'HOST_TOKEN', groovy.json.JsonOutput.toJson(local.getProperty('token', ''))
     }
+    def ksPath = System.getenv('PHONELINK_KEYSTORE_PATH')
+    if (ksPath && file(ksPath).exists()) {
+        signingConfigs {
+            debug {
+                storeFile file(ksPath)
+                storePassword System.getenv('PHONELINK_KEYSTORE_PASSWORD') ?: ''
+                keyAlias System.getenv('PHONELINK_KEY_ALIAS') ?: 'phonelink'
+                keyPassword System.getenv('PHONELINK_KEY_PASSWORD') ?: (System.getenv('PHONELINK_KEYSTORE_PASSWORD') ?: '')
+            }
+        }
+    }
     compileOptions { sourceCompatibility JavaVersion.VERSION_11; targetCompatibility JavaVersion.VERSION_11 }
     sourceSets.main.java.srcDir layout.buildDirectory.dir('bridge')
     sourceSets.main.jniLibs.srcDir layout.buildDirectory.dir('webrtc/jni')
