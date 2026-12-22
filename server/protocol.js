@@ -1,3 +1,5 @@
+import { isEncryptedBody, isValidEnvelope } from './e2ee.js';
+
 // Telephone business data is never a command, argv, environment value or shell input.
 export const SIDE_EFFECTS = new Set(['send', 'dial', 'answer', 'hangup']);
 const HOST_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -61,7 +63,11 @@ export function validateRequest(raw, websocket = false) {
     }
   }
   if (raw.op === 'send') {
-    if (
+    if (isEncryptedBody(args.body)) {
+      if (!isValidEnvelope(args.body)) {
+        throw new Error('端到端加密短信格式无效或长度超限');
+      }
+    } else if (
       typeof args.body !== 'string' ||
       !args.body.trim() ||
       args.body.length > 2000 ||

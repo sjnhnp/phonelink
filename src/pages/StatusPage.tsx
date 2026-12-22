@@ -5,8 +5,11 @@ import {
   Battery,
   BatteryCharging,
   ChevronRight,
+  Copy,
   Download,
   Edit2,
+  KeyRound,
+  Lock,
   LogOut,
   Moon,
   Plus,
@@ -19,6 +22,17 @@ import { useClient } from '../lib/client';
 import { useCellularAudio } from '../lib/audio';
 import type { ThemeMode } from '../lib/theme';
 import { openNativeSettings, setNativeKeepAlive, triggerNativeLogout, useNativeBridge } from '../lib/native';
+import { copyText } from '../lib/format';
+import {
+  clearStoredE2eeKeys,
+  derivePublicKeyFromPrivate,
+  generateClientKeyPair,
+  isCryptoAvailable,
+  isValidPublicKey,
+  loadStoredE2eeKeys,
+  publicKeyFingerprint,
+  saveStoredE2eeKeys,
+} from '../lib/e2ee';
 import type { NumberProfile, SwitchProfileResult } from '../lib/types';
 import { formatSwitchResultFeedback, ProfileStatusBadges, SwitchProgress } from '../components/ProfilePicker';
 
@@ -60,7 +74,7 @@ export function StatusPage({
   theme: ThemeMode;
   onToggleTheme: () => void;
 }) {
-  const { hosts, activeHost, activeHostId, setActiveHostId, activeMedia, wsStatus, username, logout, apiFetch } = useClient();
+  const { hosts, activeHost, activeHostId, setActiveHostId, activeMedia, wsStatus, username, logout, apiFetch, bumpE2eeVersion } = useClient();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const audio = useCellularAudio();
@@ -88,6 +102,108 @@ export function StatusPage({
     size: number;
     updatedAt: number | null;
   } | null>(null);
+
+  // E2EE key management state (private key NEVER leaves this device)
+  const [e2eeKeys, setE2eeKeys] = useState(() => loadStoredE2eeKeys());
+  const [e2eeFingerprint, setE2eeFingerprint] = useState('');
+  const [hostE2eeFingerprint, setHostE2eeFingerprint] = useState('');
+  const [e2eeMsg, setE2eeMsg] = useState('');
+  const [e2eeImportOpen, setE2eeImportOpen] = useState(false);
+  const [e2eeImportDraft, setE2eeImportDraft] = useState('');
+  const [e2eeConfirmGen, setE2eeConfirmGen] = useState(false);
+  const [e2eeConfirmClear, setE2eeConfirmClear] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const pub = e2eeKeys.publicKey;
+    if (!pub) {
+      if (e2eeKeys.privateKey && isCryptoAvailable()) {
+        void derivePublicKeyFromPrivate(e2eeKeys.privateKey)
+          .then(derived => {
+            if (!alive) return;
+            saveStoredE2eeKeys({ privateKey: e2eeKeys.privateKey, publicKey: derived });
+            setE2eeKeys({ privateKey: e2eeKeys.privateKey, publicKey: derived });
+            bumpE2eeVersion();
+          })
+          .catch(() => {
+            if (alive) setE2eeFingerprint('');
+          });
+      } else {
+        setE2eeFingerprint('');
+      }
+      return () => {
+        alive = false;
+      };
+    }
+    void publicKeyFingerprint(pub).then(fp => {
+      if (alive) setE2eeFingerprint(fp);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [e2eeKeys.publicKey, e2eeKeys.privateKey, bumpE2eeVersion]);
+
+  useEffect(() => {
+    let alive = true;
+    const hostPub = activeHost?.e2eePublicKey || '';
+    if (!isValidPublicKey(hostPub)) {
+      setHostE2eeFingerprint('');
+      return;
+    }
+    void publicKeyFingerprint(hostPub).then(fp => {
+      if (alive) setHostE2eeFingerprint(fp);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [activeHost?.e2eePublicKey]);
+
+  const handleGenerateE2ee = async () => {
+    if (e2eeKeys.privateKey && !e2eeConfirmGen) {
+      setE2eeConfirmGen(true);
+      setE2eeMsg('已有私钥，再次点击将生成新密钥（旧密文将无法解密）');
+      return;
+    }
+    setE2eeConfirmGen(false);
+    try {
+      const pair = await generateClientKeyPair();
+      saveStoredE2eeKeys(pair);
+      setE2eeKeys(pair);
+      bumpE2eeVersion();
+      setE2eeMsg('已生成新密钥对。请点击「复制公钥」粘贴到备用机托管 App，并妥善备份私钥。');
+    } catch (err) {
+      setE2eeMsg(err instanceof Error ? err.message : '生成密钥失败');
+    }
+  };
+
+  const handleImportE2ee = async () => {
+    const raw = e2eeImportDraft.trim();
+    if (!raw) return;
+    try {
+      const derivedPub = await derivePublicKeyFromPrivate(raw);
+      saveStoredE2eeKeys({ privateKey: raw, publicKey: derivedPub });
+      setE2eeKeys({ privateKey: raw, publicKey: derivedPub });
+      bumpE2eeVersion();
+      setE2eeImportDraft('');
+      setE2eeImportOpen(false);
+      setE2eeMsg('已导入私钥并同步至客户端通知服务');
+    } catch {
+      setE2eeMsg('私钥格式无效，请粘贴完整的 P-256 PKCS#8 私钥');
+    }
+  };
+
+  const handleClearE2ee = () => {
+    if (!e2eeConfirmClear) {
+      setE2eeConfirmClear(true);
+      setE2eeMsg('再次点击确认清除本机私钥（清除后需重新导入才能查看加密短信）');
+      return;
+    }
+    setE2eeConfirmClear(false);
+    clearStoredE2eeKeys();
+    setE2eeKeys({ privateKey: '', publicKey: '' });
+    bumpE2eeVersion();
+    setE2eeMsg('已清除本机端到端加密密钥');
+  };
 
   useEffect(() => {
     let active = true;
@@ -734,6 +850,136 @@ export function StatusPage({
           </div>
         </>
       )}
+
+      {/* 4.5 端到端加密 (E2EE) */}
+      <div className="group-header">
+        <span>端到端加密 (E2EE)</span>
+      </div>
+      <div className="settings-group">
+        <div className="settings-row">
+          <div className="settings-row__main">
+            <span className="settings-row__label row" style={{ gap: 6 }}>
+              <Lock size={15} />
+              本机解密私钥
+            </span>
+            <span className="settings-row__sub">
+              {e2eeKeys.privateKey
+                ? `指纹 ${e2eeFingerprint || '计算中…'}（仅存本机，不上传服务器）`
+                : '未配置：点击下方生成密钥对，或导入已有私钥'}
+            </span>
+          </div>
+          <span className={`pill ${e2eeKeys.privateKey ? 'pill--ok' : ''}`}>
+            {e2eeKeys.privateKey ? '已就绪' : '未配置'}
+          </span>
+        </div>
+
+        {activeHost && (
+          <div className="settings-row">
+            <div className="settings-row__main">
+              <span className="settings-row__label">当前线路加密状态 · {activeHost.name}</span>
+              <span className="settings-row__sub">
+                接收：{activeHost.e2eeClientEnabled ? '已加密上报' : '明文模式（未填公钥）'}
+                {' · '}
+                发送：{hostE2eeFingerprint ? `已加密（${hostE2eeFingerprint}）` : '等待托管端上报公钥'}
+              </span>
+            </div>
+            <span className={`pill ${activeHost.e2eeClientEnabled ? 'pill--ok' : ''}`}>
+              {activeHost.e2eeClientEnabled ? '接收已加密' : '未开启'}
+            </span>
+          </div>
+        )}
+
+        <div className="settings-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <button
+            type="button"
+            className={`btn btn--sm ${e2eeConfirmGen ? 'btn--pending' : ''}`}
+            onClick={() => void handleGenerateE2ee()}
+          >
+            <KeyRound size={13} />
+            {e2eeConfirmGen ? '确认覆盖生成' : e2eeKeys.privateKey ? '重新生成' : '生成密钥对'}
+          </button>
+          {e2eeKeys.publicKey && (
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={() =>
+                void copyText(e2eeKeys.publicKey).then(ok =>
+                  setE2eeMsg(ok ? '已复制公钥，请粘贴到备用机托管 App 的「端到端加密公钥」' : '复制失败')
+                )
+              }
+            >
+              <Copy size={13} /> 复制公钥
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={() => {
+              setE2eeImportOpen(v => !v);
+              setE2eeConfirmGen(false);
+              setE2eeConfirmClear(false);
+            }}
+          >
+            导入私钥
+          </button>
+          {e2eeKeys.privateKey && (
+            <>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() =>
+                  void copyText(e2eeKeys.privateKey).then(ok =>
+                    setE2eeMsg(ok ? '已复制私钥，请离线妥善保存（切勿发到服务器）' : '复制失败')
+                  )
+                }
+              >
+                复制私钥
+              </button>
+              <button
+                type="button"
+                className={`btn btn--ghost btn--sm ${e2eeConfirmClear ? 'btn--pending' : ''}`}
+                style={{ color: 'var(--danger)' }}
+                onClick={handleClearE2ee}
+              >
+                {e2eeConfirmClear ? '确认清除' : '清除'}
+              </button>
+            </>
+          )}
+        </div>
+
+        {e2eeImportOpen && (
+          <div className="settings-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+            <textarea
+              className="textarea mono"
+              rows={3}
+              placeholder="粘贴从其他设备导出的 PKCS#8 私钥"
+              value={e2eeImportDraft}
+              onChange={e => setE2eeImportDraft(e.target.value)}
+            />
+            <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setE2eeImportOpen(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={!e2eeImportDraft.trim()}
+                onClick={() => void handleImportE2ee()}
+              >
+                确认导入
+              </button>
+            </div>
+          </div>
+        )}
+
+        {e2eeMsg && (
+          <div className="settings-row">
+            <span className="settings-row__sub" role="status">
+              {e2eeMsg}
+            </span>
+          </div>
+        )}
+      </div>
 
       {/* 5. 账号（唯一登出入口，展示当前域名与账号） */}
       <div className="group-header">

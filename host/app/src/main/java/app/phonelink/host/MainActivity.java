@@ -11,7 +11,7 @@ import android.widget.*;
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView statuses;
-    private EditText origin, hostId, token;
+    private EditText origin, hostId, token, e2eePublicKey;
     private final Runnable refresh = new Runnable() {
         public void run() {
             statuses.setText(
@@ -72,10 +72,29 @@ public final class MainActivity extends Activity {
         token.setText(preferences.getString("token", BuildConfig.HOST_TOKEN));
         body.addView(token);
 
+        label(body, "端到端加密公钥（可选，留空为明文）");
+        e2eePublicKey = new EditText(this);
+        e2eePublicKey.setHint("从主力机「设置 → 端到端加密」复制公钥粘贴至此");
+        e2eePublicKey.setSingleLine(true);
+        e2eePublicKey.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        e2eePublicKey.setText(preferences.getString("e2eePublicKey", ""));
+        body.addView(e2eePublicKey);
+
+        String[] hostKeys = HostService.ensureHostKeyPair(this);
+        if (hostKeys != null) {
+            TextView fp = new TextView(this);
+            fp.setText("本机发送加密指纹：" + E2eeCrypto.fingerprint(hostKeys[0]));
+            fp.setTextSize(12);
+            fp.setTextIsSelectable(true);
+            fp.setPadding(0, 6, 0, 12);
+            body.addView(fp);
+        }
+
         button(body, "保存并启动托管", () -> {
             String address = origin.getText().toString().trim();
             String id = hostId.getText().toString().trim();
             String secret = token.getText().toString().trim();
+            String pubKey = e2eePublicKey.getText().toString().trim();
             if (
                 !address.matches("https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?") ||
                 !id.matches("[a-z0-9][a-z0-9_-]{0,31}") ||
@@ -84,7 +103,16 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "请填写有效 HTTPS 地址、小写 hostId 及 64 位十六进制令牌", Toast.LENGTH_LONG).show();
                 return;
             }
-            preferences.edit().putString("origin", address).putString("hostId", id).putString("token", secret).apply();
+            if (!pubKey.isEmpty() && !E2eeCrypto.isValidPublicKey(pubKey)) {
+                Toast.makeText(this, "端到端加密公钥格式无效（请从主力机复制完整 P-256 公钥或留空）", Toast.LENGTH_LONG).show();
+                return;
+            }
+            preferences.edit()
+                .putString("origin", address)
+                .putString("hostId", id)
+                .putString("token", secret)
+                .putString("e2eePublicKey", pubKey)
+                .apply();
             stopService(new Intent(this, HostService.class));
             startForegroundService(new Intent(this, HostService.class));
         });

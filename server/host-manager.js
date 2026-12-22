@@ -4,6 +4,7 @@ import { validateRequest, SIDE_EFFECTS, validateHostId, validateProfileId } from
 import { createHostTransportHub } from './host-transport.js';
 import { validateDeviceAudio } from './diagnostics.js';
 import { validateCall, callAnswered } from './call.js';
+import { isEncryptedBody } from './e2ee.js';
 
 const PHONE_NUMBER_RE = /^\+?[0-9]{3,20}$/;
 const ICCID_RE = /^[0-9]{18,22}$/;
@@ -375,11 +376,12 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
     if (isNewIncoming && announce) {
       broadcast({ t: 'sms', hostId: entry.id, message });
       const localTag = message.localNumber || message.localLabel;
+      const alertBody = isEncryptedBody(message.body) ? message.body : message.body.slice(0, 120);
       emitAlert(
         entry,
         'sms',
         `新短信 · ${message.number}${localTag ? ` → ${localTag}` : ''}`,
-        message.body.slice(0, 120),
+        alertBody,
         { smsId: message.id, number: message.number }
       );
     }

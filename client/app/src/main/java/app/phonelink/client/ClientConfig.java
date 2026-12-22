@@ -13,6 +13,7 @@ final class ClientConfig {
     private static final String KEY_SMS_NOTIFY = "notify_sms";
     private static final String KEY_OFFLINE_NOTIFY = "notify_offline";
     private static final String KEY_KEEPALIVE_ENABLED = "keepalive_enabled";
+    private static final String KEY_E2EE_PRIVATE_KEY = "e2ee_private_key";
 
     static final String ACTION_STATUS_CHANGED = "app.phonelink.client.STATUS_CHANGED";
     static final String ACTION_CALL_ENDED = "app.phonelink.client.CALL_ENDED";
@@ -23,14 +24,20 @@ final class ClientConfig {
     final boolean notifySms;
     final boolean notifyOffline;
     final boolean keepAliveEnabled;
+    final String e2eePrivateKey;
 
     ClientConfig(String origin, String apiToken, String username, boolean notifySms, boolean notifyOffline, boolean keepAliveEnabled) {
+        this(origin, apiToken, username, notifySms, notifyOffline, keepAliveEnabled, "");
+    }
+
+    ClientConfig(String origin, String apiToken, String username, boolean notifySms, boolean notifyOffline, boolean keepAliveEnabled, String e2eePrivateKey) {
         this.origin = normalizeOrigin(origin);
         this.apiToken = apiToken == null ? "" : apiToken.trim();
         this.username = username == null ? "" : username.trim();
         this.notifySms = notifySms;
         this.notifyOffline = notifyOffline;
         this.keepAliveEnabled = keepAliveEnabled;
+        this.e2eePrivateKey = e2eePrivateKey == null ? "" : e2eePrivateKey.trim();
     }
 
     boolean isReady() {
@@ -95,7 +102,8 @@ final class ClientConfig {
         boolean notifySms = sp.getBoolean(KEY_SMS_NOTIFY, true);
         boolean notifyOffline = sp.getBoolean(KEY_OFFLINE_NOTIFY, true);
         boolean keepAliveEnabled = sp.getBoolean(KEY_KEEPALIVE_ENABLED, true);
-        return new ClientConfig(origin, token, username, notifySms, notifyOffline, keepAliveEnabled);
+        String e2eePrivateKey = sp.getString(KEY_E2EE_PRIVATE_KEY, "");
+        return new ClientConfig(origin, token, username, notifySms, notifyOffline, keepAliveEnabled, e2eePrivateKey);
     }
 
     static void save(Context ctx, String origin, String apiToken, String username, boolean notifySms, boolean notifyOffline) {
@@ -120,6 +128,11 @@ final class ClientConfig {
             .putBoolean(KEY_SMS_NOTIFY, notifySms)
             .putBoolean(KEY_OFFLINE_NOTIFY, notifyOffline)
             .apply();
+    }
+
+    static void setE2eePrivateKey(Context ctx, String key) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        sp.edit().putString(KEY_E2EE_PRIVATE_KEY, key == null ? "" : key.trim()).apply();
     }
 
     static void clearAuth(Context ctx) {

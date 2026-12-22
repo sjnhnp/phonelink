@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Check, Copy, MessageSquarePlus, Phone, RefreshCw, Search, Send, X } from 'lucide-react';
+import { ArrowLeft, Check, Copy, Lock, MessageSquarePlus, Phone, RefreshCw, Search, Send, X } from 'lucide-react';
 import { useClient } from '../lib/client';
+import {
+  encryptWithPublicKey,
+  getCachedDecryptedBody,
+  isEncryptedBody,
+  isValidPublicKey,
+  loadStoredE2eeKeys,
+  tryDecryptBody,
+} from '../lib/e2ee';
 import { copyText, extractVerificationCode, formatRelativeTime } from '../lib/format';
 import type { NumberProfile, SmsMessage, SmsReceipt, SwitchProfileResult } from '../lib/types';
 import { ProfilePicker } from '../components/ProfilePicker';
@@ -33,7 +41,7 @@ interface SmsThreadItem {
 
 export function SmsPage() {
   const navigate = useNavigate();
-  const { wsStatus, activeHost, activeHostId, apiFetch, requestHost, onSmsEvent } = useClient();
+  const { wsStatus, activeHost, activeHostId, apiFetch, requestHost, onSmsEvent, e2eeVersion } = useClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
   useEffect(() => {
@@ -78,6 +86,10 @@ export function SmsPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
+  const [decryptedMap, setDecryptedMap] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const e2eeKeys = useMemo(() => loadStoredE2eeKeys(), [e2eeVersion]);
+  const outgoingE2eePub = isValidPublicKey(activeHost?.e2eePublicKey) ? activeHost!.e2eePublicKey! : '';
+  const hasAnyEncrypted = useMemo(() => messages.some(m => isEncryptedBody(m.body)), [messages]);
 
   // Thread view state
   const [threadMessages, setThreadMessages] = useState<SmsMessage[]>([]);
@@ -132,9 +144,9 @@ export function SmsPage() {
       setLoading(true);
       setError('');
       try {
-        const params = new URLSearchParams({ limit: '50' });
+        const params = new URLSearchParams({ limit: appliedQ && (e2eeKeys.privateKey || hasAnyEncrypted) ? '100' : '50' });
         if (beforeId > 0) params.set('beforeId', String(beforeId));
-        if (appliedQ) params.set('q', appliedQ);
+        if (appliedQ && !e2eeKeys.privateKey && !hasAnyEncrypted) params.set('q', appliedQ);
         if (appliedProfile) params.set('localProfileId', appliedProfile);
         if (sync && online) params.set('sync', '1');
         const res = await apiFetch<{ messages: SmsMessage[]; nextId: number }>(
@@ -151,17 +163,74 @@ export function SmsPage() {
         setLoading(false);
       }
     },
-    [activeHostId, apiFetch, appliedQ, appliedProfile, online]
+    [activeHostId, apiFetch, appliedQ, appliedProfile, online, e2eeKeys.privateKey, hasAnyEncrypted]
   );
 
   useEffect(() => {
     void loadSms();
   }, [loadSms]);
 
-  // Group flat messages into conversations by sender/recipient number
+  // Reset decrypted cache map when key changes
+  useEffect(() => {
+    setDecryptedMap({});
+  }, [e2eeVersion]);
+
+  // Asynchronously decrypt encrypted SMS bodies in current view
+  useEffect(() => {
+    const candidates = new Set<string>();
+    for (const m of messages) {
+      if (isEncryptedBody(m.body) && !decryptedMap[m.body]) candidates.add(m.body);
+    }
+    for (const m of threadMessages) {
+      if (isEncryptedBody(m.body) && !decryptedMap[m.body]) candidates.add(m.body);
+    }
+    if (candidates.size === 0) return;
+    let alive = true;
+    void Promise.all(
+      [...candidates].map(async raw => [raw, await tryDecryptBody(raw, e2eeKeys.privateKey)] as const)
+    ).then(entries => {
+      if (!alive || entries.length === 0) return;
+      setDecryptedMap(prev => {
+        const next = { ...prev };
+        for (const [k, v] of entries) next[k] = v;
+        return next;
+      });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [messages, threadMessages, e2eeKeys.privateKey, decryptedMap]);
+
+  const resolveDisplayBody = useCallback(
+    (rawBody: string): { encrypted: boolean; decrypted: boolean; text: string } => {
+      if (!isEncryptedBody(rawBody)) return { encrypted: false, decrypted: true, text: rawBody };
+      const cached = getCachedDecryptedBody(rawBody);
+      if (cached !== undefined) return { encrypted: true, decrypted: true, text: cached };
+      const entry = decryptedMap[rawBody];
+      if (entry) return { encrypted: true, decrypted: entry.ok, text: entry.text };
+      return {
+        encrypted: true,
+        decrypted: false,
+        text: e2eeKeys.privateKey ? '正在解密…' : '端到端加密短信（请在「设置」导入私钥后解密）',
+      };
+    },
+    [decryptedMap, e2eeKeys.privateKey]
+  );
+
+  // Group flat messages into conversations by sender/recipient number (apply client-side filter when E2EE active)
   const threads = useMemo<SmsThreadItem[]>(() => {
     const map = new Map<string, SmsThreadItem>();
+    const qLower = appliedQ.trim().toLowerCase();
     for (const m of messages) {
+      if (qLower) {
+        const view = resolveDisplayBody(m.body);
+        const matches =
+          (m.number || '').toLowerCase().includes(qLower) ||
+          (m.localLabel || '').toLowerCase().includes(qLower) ||
+          (m.localNumber || '').toLowerCase().includes(qLower) ||
+          (view.decrypted && view.text.toLowerCase().includes(qLower));
+        if (!matches) continue;
+      }
       const key = m.number?.trim() || `#${m.id}`;
       const existing = map.get(key);
       if (!existing) {
@@ -174,7 +243,7 @@ export function SmsPage() {
       }
     }
     return [...map.values()].sort((a, b) => b.latest.date - a.latest.date || b.latest.id - a.latest.id);
-  }, [messages]);
+  }, [messages, appliedQ, resolveDisplayBody]);
 
   // If deep-linked via ?smsId=<id> (from notification), resolve its number to open the thread directly
   useEffect(() => {
@@ -274,7 +343,11 @@ export function SmsPage() {
       onSmsEvent(evt => {
         if (evt.hostId !== activeHostId) return;
         if (evt.type === 'sms') {
-          const matchesQ = !appliedQ || evt.message.body.includes(appliedQ) || evt.message.number.includes(appliedQ);
+          const matchesQ =
+            !appliedQ ||
+            isEncryptedBody(evt.message.body) ||
+            evt.message.body.includes(appliedQ) ||
+            evt.message.number.includes(appliedQ);
           const matchesProfile = !appliedProfile || evt.message.localProfileId === appliedProfile;
           if (matchesQ && matchesProfile) {
             setMessages(prev => [evt.message, ...prev.filter(m => m.id !== evt.message.id)]);
@@ -406,9 +479,13 @@ export function SmsPage() {
     setSending(true);
     setFeedback('');
     try {
+      let wireBody = text;
+      if (outgoingE2eePub) {
+        wireBody = await encryptWithPublicKey(outgoingE2eePub, text);
+      }
       const args: { number: string; body: string; profileId?: string } = {
         number: targetNumber.trim(),
-        body: text,
+        body: wireBody,
       };
       if (profileId) args.profileId = profileId;
       const res = await requestHost(activeHostId, { op: 'send', args });
@@ -418,7 +495,7 @@ export function SmsPage() {
       }
       lastSentId.current = res.id;
       onSuccess();
-      setFeedback(`已提交 ${res.data?.parts ?? 1} 段短信`);
+      setFeedback(`已提交 ${res.data?.parts ?? 1} 段短信${outgoingE2eePub ? '（已端到端加密）' : ''}`);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : String(err));
     } finally {
@@ -482,7 +559,8 @@ export function SmsPage() {
             <div className="empty-state">暂无往来消息</div>
           ) : (
             threadMessages.map(item => {
-              const otp = extractVerificationCode(item.body);
+              const view = resolveDisplayBody(item.body);
+              const otp = view.decrypted ? extractVerificationCode(view.text) : null;
               const otpKey = `chat-otp-${item.id}`;
               const copyKey = `chat-body-${item.id}`;
               const isOut = item.type === 2;
@@ -493,9 +571,12 @@ export function SmsPage() {
                     activeSmsId > 0 && item.id === activeSmsId ? 'bubble--current' : ''
                   }`}
                 >
-                  <div className="bubble__text">{item.body}</div>
+                  <div className="bubble__text" style={!view.decrypted ? { opacity: 0.78, fontStyle: 'italic' } : undefined}>
+                    {view.text}
+                  </div>
                   <div className="bubble__footer">
-                    <span className="bubble__meta">
+                    <span className="bubble__meta row" style={{ gap: 4 }}>
+                      {view.encrypted && <Lock size={11} aria-label="端到端加密" />}
                       {formatRelativeTime(item.date)} · {formatLocalTag(item)}
                     </span>
                     <span className="row" style={{ gap: 6 }}>
@@ -509,14 +590,16 @@ export function SmsPage() {
                           <span className="mono">{copiedKey === otpKey ? '已复制' : otp}</span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="bubble__copy"
-                        onClick={e => void handleCopy(copyKey, item.body, e)}
-                        title="复制全文"
-                      >
-                        {copiedKey === copyKey ? '已复制' : '复制'}
-                      </button>
+                      {view.decrypted && (
+                        <button
+                          type="button"
+                          className="bubble__copy"
+                          onClick={e => void handleCopy(copyKey, view.text, e)}
+                          title="复制全文"
+                        >
+                          {copiedKey === copyKey ? '已复制' : '复制'}
+                        </button>
+                      )}
                     </span>
                   </div>
                 </div>
@@ -826,7 +909,8 @@ export function SmsPage() {
         <ul className="feed-list">
           {threads.map(t => {
             const m = t.latest;
-            const otp = extractVerificationCode(m.body);
+            const view = resolveDisplayBody(m.body);
+            const otp = view.decrypted ? extractVerificationCode(view.text) : null;
             const otpKey = `otp-${m.id}`;
             return (
               <li
@@ -848,14 +932,19 @@ export function SmsPage() {
                       {t.number || '未知号码'}
                     </span>
                     <span className="pill">{formatLocalTag(m)}</span>
+                    {view.encrypted && (
+                      <span className="pill" title="端到端加密短信">
+                        <Lock size={10} />
+                      </span>
+                    )}
                     {t.count > 1 && <span className="pill">{t.count}</span>}
                   </span>
                   <span className="feed-row__time">{formatRelativeTime(m.date)}</span>
                 </div>
                 <div className="sms-preview-row">
-                  <p className="sms-preview-clamp">
+                  <p className="sms-preview-clamp" style={!view.decrypted ? { opacity: 0.78, fontStyle: 'italic' } : undefined}>
                     {m.type === 2 ? '我：' : ''}
-                    {m.body}
+                    {view.text}
                   </p>
                   {otp && (
                     <button

@@ -139,6 +139,8 @@ export interface HostState {
   battery?: HostBatteryState | null;
   switchCapability?: SwitchCapability;
   webrtc?: HostWebRtcState;
+  e2eePublicKey?: string;
+  e2eeClientEnabled?: boolean;
 }
 
 export interface SmsMessage {

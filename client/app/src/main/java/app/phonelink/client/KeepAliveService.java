@@ -584,7 +584,9 @@ public class KeepAliveService extends Service {
                         AudioRouteHelper.ensureNormalIfIdle(this);
                         long smsId = msg.optLong("smsId", 0L);
                         String path = smsId > 0 ? ("/sms?smsId=" + smsId) : "/sms";
-                        NotificationHelper.showMessageNotification(this, title, body, path, hostId);
+                        String privKey = ClientConfig.load(this).e2eePrivateKey;
+                        String displayBody = E2eeCrypto.decryptForNotification(privKey, body);
+                        NotificationHelper.showMessageNotification(this, title, displayBody, path, hostId);
                     }
                 } else if ("host_offline".equals(kind) || "host_online".equals(kind)) {
                     if (config == null || config.notifyOffline) {

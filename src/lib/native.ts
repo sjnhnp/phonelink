@@ -26,6 +26,8 @@ interface PhoneLinkNativeBridge {
   isSpeakerphoneOn?: () => boolean;
   setSpeakerphoneOn?: (on: boolean) => boolean;
   setCallAudioActive?: (active: boolean) => void;
+  getE2eePrivateKey?: () => string;
+  setE2eePrivateKey?: (key: string) => void;
 }
 
 declare global {
@@ -108,6 +110,20 @@ export function setNativeSpeakerphone(on: boolean): void {
 export function setNativeCallAudioActive(active: boolean): void {
   try {
     window.PhoneLinkNative?.setCallAudioActive?.(active);
+  } catch {}
+}
+
+export function getNativeE2eePrivateKey(): string {
+  try {
+    return window.PhoneLinkNative?.getE2eePrivateKey?.() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setNativeE2eePrivateKey(key: string): void {
+  try {
+    window.PhoneLinkNative?.setE2eePrivateKey?.(key);
   } catch {}
 }
 

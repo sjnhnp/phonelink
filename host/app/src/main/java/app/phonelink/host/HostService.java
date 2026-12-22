@@ -83,7 +83,16 @@ public final class HostService extends Service {
             try {
                 JSONObject event = new JSONObject(value);
                 event.put("v", 2);
-                if (event.optString("event").equals("call")) capture.state(event.getString("eventId"));
+                String evName = event.optString("event");
+                if (evName.equals("call")) {
+                    capture.state(event.getString("eventId"));
+                } else if (evName.equals("sms")) {
+                    JSONObject smsData = event.optJSONObject("data");
+                    if (!encryptSmsIfConfigured(smsData)) {
+                        android.util.Log.e("PhoneLinkHost", "Failed to encrypt incoming SMS event; refusing plaintext fallback");
+                        return;
+                    }
+                }
                 send(event);
             } catch (JSONException error) {
                 android.util.Log.e("PhoneLinkHost", "Invalid bridge event", error);
@@ -509,15 +518,53 @@ public final class HostService extends Service {
                 try {
                     IHostBridge target = bridge;
                     if (target == null) throw new IllegalStateException("Shell bridge unavailable");
-                    if (value.getString("op").equals("media_prepare")) {
+                    String op = value.getString("op");
+                    if (op.equals("media_prepare")) {
                         capture.prepare();
                         long deadline = System.currentTimeMillis() + 20000;
                         while (rtc != null && !rtc.ready() && System.currentTimeMillis() < deadline) Thread.sleep(50);
                         if (rtc == null || !rtc.ready()) throw new IllegalStateException("托管端 WebRTC 未就绪，请检查 TURN/网络");
                     }
+                    if (op.equals("send")) {
+                        JSONObject args = value.optJSONObject("args");
+                        if (args != null) {
+                            String outBody = args.optString("body", "");
+                            if (E2eeCrypto.isEncrypted(outBody)) {
+                                String[] hostKeys = ensureHostKeyPair();
+                                if (hostKeys == null) {
+                                    throw new IllegalStateException("托管端未初始化解密密钥");
+                                }
+                                try {
+                                    args.put("body", E2eeCrypto.decrypt(hostKeys[1], outBody));
+                                } catch (Exception decErr) {
+                                    throw new IllegalStateException("托管端解密发送内容失败，请检查端到端加密密钥");
+                                }
+                            }
+                        }
+                    }
                     value.put("v", 1);
                     result = new JSONObject(target.request(value.toString()));
                     result.put("v", 2);
+                    if (result.optBoolean("ok")) {
+                        JSONObject resData = result.optJSONObject("data");
+                        if (op.equals("status") && resData != null) {
+                            String[] hostKeys = ensureHostKeyPair();
+                            if (hostKeys != null) {
+                                resData.put("e2eePublicKey", hostKeys[0]);
+                            }
+                            String clientPub = getClientE2eePublicKey();
+                            resData.put("e2eeClientEnabled", E2eeCrypto.isValidPublicKey(clientPub));
+                        } else if (op.equals("history") && resData != null) {
+                            JSONArray msgs = resData.optJSONArray("messages");
+                            if (msgs != null) {
+                                for (int i = 0; i < msgs.length(); i++) {
+                                    if (!encryptSmsIfConfigured(msgs.optJSONObject(i))) {
+                                        throw new IllegalStateException("托管端加密历史短信失败，已拒绝明文上报");
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } catch (Exception error) {
                     result = HostRtc.json("v", 2, "t", "result", "id", value.optString("id"), "ok", false, "error", error.getMessage());
                 }
@@ -527,6 +574,54 @@ public final class HostService extends Service {
             android.util.Log.e("PhoneLinkHost", "Host protocol error", error);
             retry(generation, "协议错误：" + error.getMessage());
         }
+    }
+
+    private String getClientE2eePublicKey() {
+        var settings = getSharedPreferences("host", MODE_PRIVATE);
+        return settings.getString("e2eePublicKey", "").trim();
+    }
+
+    private boolean encryptSmsIfConfigured(JSONObject sms) {
+        if (sms == null) return true;
+        String clientPub = getClientE2eePublicKey();
+        if (clientPub.isEmpty()) return true;
+        if (!E2eeCrypto.isValidPublicKey(clientPub)) {
+            android.util.Log.e("PhoneLinkHost", "Configured e2eePublicKey is invalid");
+            return false;
+        }
+        String body = sms.optString("body", "");
+        if (body.isEmpty() || E2eeCrypto.isEncrypted(body)) return true;
+        try {
+            sms.put("body", E2eeCrypto.encrypt(clientPub, body));
+            return true;
+        } catch (Exception err) {
+            android.util.Log.e("PhoneLinkHost", "SMS encryption error", err);
+            return false;
+        }
+    }
+
+    static synchronized String[] ensureHostKeyPair(Context ctx) {
+        var settings = ctx.getSharedPreferences("host", MODE_PRIVATE);
+        String pub = settings.getString("hostE2eePublicKey", "").trim();
+        String priv = settings.getString("hostE2eePrivateKey", "").trim();
+        if (E2eeCrypto.isValidPublicKey(pub) && !priv.isEmpty()) {
+            return new String[] { pub, priv };
+        }
+        try {
+            String[] pair = E2eeCrypto.generateKeyPair();
+            settings.edit()
+                .putString("hostE2eePublicKey", pair[0])
+                .putString("hostE2eePrivateKey", pair[1])
+                .apply();
+            return pair;
+        } catch (Exception err) {
+            android.util.Log.e("PhoneLinkHost", "Failed to generate host E2EE keypair", err);
+            return null;
+        }
+    }
+
+    private String[] ensureHostKeyPair() {
+        return ensureHostKeyPair(this);
     }
 
     private void send(JSONObject value) {

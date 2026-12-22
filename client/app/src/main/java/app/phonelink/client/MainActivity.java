@@ -234,6 +234,16 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getE2eePrivateKey() {
+            return ClientConfig.load(MainActivity.this).e2eePrivateKey;
+        }
+
+        @JavascriptInterface
+        public void setE2eePrivateKey(String key) {
+            ClientConfig.setE2eePrivateKey(MainActivity.this, key);
+        }
+
+        @JavascriptInterface
         public void logout() {
             runOnUiThread(() -> {
                 ClientConfig cfg = ClientConfig.load(MainActivity.this);

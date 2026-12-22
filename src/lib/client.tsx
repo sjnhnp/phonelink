@@ -19,6 +19,7 @@ import type {
   SmsReceipt,
 } from './types';
 import { playAlertSound } from './sound';
+import { isEncryptedBody, loadStoredE2eeKeys, syncStoredE2eeKeyToNative, tryDecryptBody } from './e2ee';
 
 type SmsEventListener = (
   event:
@@ -49,6 +50,8 @@ interface ClientContextValue {
   sendMedia: (payload: Record<string, unknown>) => boolean;
   onSmsEvent: (listener: SmsEventListener) => () => void;
   onMediaEvent: (listener: MediaEventListener) => () => void;
+  e2eeVersion: number;
+  bumpE2eeVersion: () => void;
 }
 
 const ClientContext = createContext<ClientContextValue | null>(null);
@@ -71,6 +74,15 @@ export function ClientProvider({ children }: { children: ReactNode }) {
   const [mediaByHost, setMediaByHost] = useState<Record<string, MediaState>>({});
   const [iceServers, setIceServers] = useState<RTCIceServer[]>([]);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [e2eeVersion, setE2eeVersion] = useState(0);
+
+  const bumpE2eeVersion = useCallback(() => {
+    setE2eeVersion(v => v + 1);
+  }, []);
+
+  useEffect(() => {
+    syncStoredE2eeKeyToNative();
+  }, []);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pendingRef = useRef<Map<string, { resolve: (res: CommandResult) => void; timer: number }>>(new Map());
@@ -241,18 +253,29 @@ export function ClientProvider({ children }: { children: ReactNode }) {
             return;
           }
           if (msg.t === 'alert') {
-            const item: AlertItem = {
-              id: `${msg.at}-${Math.random().toString(36).slice(2, 8)}`,
+            const rawBody = typeof msg.body === 'string' ? msg.body : '';
+            const id = `${msg.at}-${Math.random().toString(36).slice(2, 8)}`;
+            const baseItem: AlertItem = {
+              id,
               hostId: msg.hostId,
               kind: msg.kind,
               title: msg.title,
-              body: msg.body,
+              body: rawBody,
               at: msg.at,
               smsId: typeof msg.smsId === 'number' ? msg.smsId : undefined,
               number: typeof msg.number === 'string' ? msg.number : undefined,
             };
-            setAlerts(prev => [item, ...prev].slice(0, 12));
-            playAlertSound(msg.kind);
+            if (msg.kind === 'sms' && isEncryptedBody(rawBody)) {
+              const { privateKey } = loadStoredE2eeKeys();
+              void tryDecryptBody(rawBody, privateKey).then(res => {
+                if (cancelled) return;
+                setAlerts(prev => [{ ...baseItem, body: res.text }, ...prev].slice(0, 12));
+                playAlertSound(msg.kind);
+              });
+            } else {
+              setAlerts(prev => [baseItem, ...prev].slice(0, 12));
+              playAlertSound(msg.kind);
+            }
             return;
           }
           if (msg.t === 'media') {
@@ -377,6 +400,8 @@ export function ClientProvider({ children }: { children: ReactNode }) {
       sendMedia,
       onSmsEvent,
       onMediaEvent,
+      e2eeVersion,
+      bumpE2eeVersion,
     }),
     [
       authState,
@@ -400,6 +425,8 @@ export function ClientProvider({ children }: { children: ReactNode }) {
       sendMedia,
       onSmsEvent,
       onMediaEvent,
+      e2eeVersion,
+      bumpE2eeVersion,
     ]
   );
 
