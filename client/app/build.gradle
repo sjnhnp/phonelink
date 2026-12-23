@@ -3,12 +3,15 @@ plugins { id 'com.android.application' }
 android {
     namespace 'app.phonelink.client'
     compileSdk 36
+    def appVersionName = System.getenv('PHONELINK_VERSION_NAME')?.trim() ?: '3.0.0'
+    def appVersionCodeEnv = System.getenv('PHONELINK_VERSION_CODE')?.trim()
+    def appVersionCode = (appVersionCodeEnv && appVersionCodeEnv.isInteger()) ? appVersionCodeEnv.toInteger() : 30000
     defaultConfig {
         applicationId 'app.phonelink.client'
         minSdk 26
         targetSdk 35
-        versionCode 16
-        versionName '2.8'
+        versionCode appVersionCode
+        versionName appVersionName
     }
     buildFeatures { buildConfig true }
     def local = new Properties()

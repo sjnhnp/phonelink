@@ -18,16 +18,33 @@ const CLIENT_APK_CANDIDATES = [
   join(PROJECT_ROOT, 'client/app/build/outputs/apk/debug/app-debug.apk'),
 ];
 const CLIENT_GRADLE_PATH = join(PROJECT_ROOT, 'client/app/build.gradle');
+const PACKAGE_JSON_PATH = join(PROJECT_ROOT, 'package.json');
 
 function readClientVersionName() {
+  const envVer = process.env.PHONELINK_VERSION?.trim().replace(/^v/i, '');
+  if (envVer) return envVer;
   try {
-    if (!existsSync(CLIENT_GRADLE_PATH)) return '';
-    const text = readFileSync(CLIENT_GRADLE_PATH, 'utf8');
-    const m = text.match(/versionName\s+['"]([^'"]+)['"]/);
-    return m ? m[1].trim() : '';
+    if (existsSync(CLIENT_GRADLE_PATH)) {
+      const text = readFileSync(CLIENT_GRADLE_PATH, 'utf8');
+      const m =
+        text.match(/versionName\s+['"]([^'"]+)['"]/) ||
+        text.match(/appVersionName\s*=.*\?:\s*['"]([^'"]+)['"]/);
+      if (m) return m[1].trim();
+    }
+  } catch {
+    // Fall through to package.json.
+  }
+  try {
+    if (existsSync(PACKAGE_JSON_PATH)) {
+      const pkg = JSON.parse(readFileSync(PACKAGE_JSON_PATH, 'utf8'));
+      if (typeof pkg.version === 'string' && pkg.version.trim()) {
+        return pkg.version.trim().replace(/^v/i, '');
+      }
+    }
   } catch {
     return '';
   }
+  return '';
 }
 
 function resolveClientApk() {

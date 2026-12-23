@@ -71,7 +71,7 @@
 - **`host/app/src/main/java/app/phonelink/host/MainActivity.java`**
   - 保留 `e2eePublicKey`（可选）输入框、校验与 `SharedPreferences("host")` 保存逻辑，以及本机发送加密指纹展示。
 - **`host/app/build.gradle`**
-  - `minSdk` 为 `30`（Android 11+）；`versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `14` / `'1.13'`）。
+  - `minSdk` 为 `30`（Android 11+）；统一版本号支持 `PHONELINK_VERSION_NAME` / `PHONELINK_VERSION_CODE` 环境变量覆盖（默认 `3.0.0` / `30000`）。
 
 ### 主力机保活壳（`client/`）
 - **`client/app/src/main/java/app/phonelink/client/ClientConfig.java`**
@@ -86,7 +86,7 @@
 - **`client/app/src/main/java/app/phonelink/client/ContactsHelper.java` / `src/lib/contacts.ts`**
   - 仅在主力机本地读取通讯录姓名并匹配来电画面、通知、通话记录与短信会话标题。
 - **`client/app/build.gradle`**
-  - `versionCode` 与 `versionName` 必须**严格递增**（当前 Fork 版本 `16` / `'2.8'`）。
+  - 统一版本号支持 `PHONELINK_VERSION_NAME` / `PHONELINK_VERSION_CODE` 环境变量覆盖（默认 `3.0.0` / `30000`）。
 
 ### 前端 PWA（`src/`）
 - **`src/lib/types.ts`**：`HostState` 保留 `e2eePublicKey?: string; e2eeClientEnabled?: boolean;`。
@@ -138,17 +138,17 @@ npm run build
 
 ### 发版流程（GitHub Actions）
 
-本仓库 `.github/workflows/release.yml` 已配置单 Job 一键构建与发布（不残留临时 Artifact 附件），支持：
+本仓库 `.github/workflows/release.yml` 已配置单 Job 一键构建与发布（不残留临时 Artifact 附件），**Docker 镜像、客户端 APK、托管端 APK 与服务端 `/api/client/apk/info` 统一使用同一个版本号**，支持：
 - 推送 `v*` 标签，或
-- 在 GitHub 网页进入 **Actions → Release → Run workflow**，**`tag` 留空会自动递增 patch 版本号**（首个标签默认为 `v1.0.1`，后续如 `v1.0.2`、`v1.0.3`）。
+- 在 GitHub 网页进入 **Actions → Release → Run workflow**，**`tag` 留空会自动读取 `package.json` 基线与最新 Git tag，递增 patch 版本号**（首次发布为 `v3.0.0`，后续为 `v3.0.1`、`v3.0.2`；同步通过 `PHONELINK_VERSION_NAME` / `PHONELINK_VERSION_CODE` 注入双端 APK，并通过 `APP_VERSION` build-arg 注入 Docker 镜像 `PHONELINK_VERSION`）。
 
 Android APK 固定签名：
 - `client/app/build.gradle` 与 `host/app/build.gradle` 支持读取环境变量 `PHONELINK_KEYSTORE_PATH` / `PHONELINK_KEYSTORE_PASSWORD` / `PHONELINK_KEY_ALIAS` / `PHONELINK_KEY_PASSWORD` 覆盖 `debug` 签名，避免每次 CI 随机生成签名导致覆盖安装必须先卸载。
 - 在 GitHub Secrets 配置 `ANDROID_KEYSTORE_BASE64`（可选配合 `ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）后自动启用；**严禁将 `.jks` / `.keystore` 提交到仓库**。
 
-单次运行会自动产出并发布以下全部资产：
-1. **主力机客户端 APK**：`phonelink-client-v<client_ver>.apk`
-2. **备用机托管端 APK**：`phonelink-host-v<host_ver>.apk`
+单次运行会自动产出并发布以下全部资产（统一为 `v<ver>`）：
+1. **主力机客户端 APK**：`phonelink-client-v<ver>.apk`
+2. **备用机托管端 APK**：`phonelink-host-v<ver>.apk`
 3. **激活脚本**：`activate-host.sh`
-4. **多架构 Docker 镜像（`linux/amd64` + `linux/arm64`，已内置最新客户端 APK）**：`ghcr.io/sjnhnp/phonelink:<tag>`（正式版同步更新 `:latest`）
+4. **多架构 Docker 镜像（`linux/amd64` + `linux/arm64`，已内置同版本客户端 APK 与 `PHONELINK_VERSION`）**：`ghcr.io/sjnhnp/phonelink:v<ver>`（正式版同步更新 `:latest`）
 5. **校验文件**：`SHA256SUMS.txt`

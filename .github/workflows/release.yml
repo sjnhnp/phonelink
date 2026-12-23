@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (留空自动递增 patch 版本号，如 v1.0.1 -> v1.0.2)'
+        description: 'Release tag name (留空自动递增 patch 版本号，如 v3.0.0 -> v3.0.1；镜像、客户端与托管端统一使用此版本)'
         required: false
         default: ''
         type: string
@@ -39,6 +39,8 @@ jobs:
       - name: Resolve release tag
         id: ver
         run: |
+          BASE_VER="$(node -p "require('./package.json').version" | tr -d '[:space:]')"
+          BASE_VER="${BASE_VER#v}"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             RAW_TAG="${{ inputs.tag }}"
           else
@@ -48,22 +50,30 @@ jobs:
           if [[ -z "$RAW_TAG" ]]; then
             git fetch --tags --force
             LATEST="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
-            if [[ -z "$LATEST" ]]; then
-              TAG_NAME="v1.0.1"
+            LATEST_VER="${LATEST#v}"
+            if [[ -z "$LATEST_VER" ]] || [[ "$(printf '%s\n%s\n' "$LATEST_VER" "$BASE_VER" | sort -V | tail -n1)" == "$BASE_VER" && "$LATEST_VER" != "$BASE_VER" ]]; then
+              TAG_NAME="v${BASE_VER}"
             else
-              BASE="${LATEST#v}"
-              IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE"
+              IFS='.' read -r MAJOR MINOR PATCH <<< "$LATEST_VER"
               TAG_NAME="v${MAJOR}.${MINOR}.$((PATCH + 1))"
             fi
           else
             TAG_NAME="$RAW_TAG"
           fi
+          APP_VER="${TAG_NAME#v}"
+          if [[ "$APP_VER" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-.*)?$ ]]; then
+            APP_CODE=$(( 10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]} ))
+          else
+            APP_CODE=""
+          fi
           IS_PRE="false"
           if [[ "${{ inputs.prerelease }}" == "true" || "${TAG_NAME}" == *-* ]]; then
             IS_PRE="true"
           fi
-          echo "Resolved release tag: ${TAG_NAME} (prerelease=${IS_PRE})"
+          echo "Resolved release: tag=${TAG_NAME} app_ver=${APP_VER} app_code=${APP_CODE} prerelease=${IS_PRE}"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "app_ver=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "app_code=${APP_CODE}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js 22
@@ -121,6 +131,9 @@ jobs:
           java -cp /tmp/java-tests/oem OemProfileTest
 
       - name: Build Android Client & Host APKs
+        env:
+          PHONELINK_VERSION_NAME: ${{ steps.ver.outputs.app_ver }}
+          PHONELINK_VERSION_CODE: ${{ steps.ver.outputs.app_code }}
         run: |
           chmod +x scripts/build-client.sh scripts/build-host.sh client/gradlew host/gradlew
           ./scripts/build-client.sh
@@ -129,21 +142,19 @@ jobs:
       - name: Package release assets and checksums
         id: pkg
         run: |
-          CLIENT_VER=$(grep -oE "versionName[[:space:]]+['\"][^'\"]+['\"]" client/app/build.gradle | head -n1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
-          HOST_VER=$(grep -oE "versionName[[:space:]]+['\"][^'\"]+['\"]" host/app/build.gradle | head -n1 | sed -E "s/.*['\"]([^'\"]+)['\"].*/\1/")
-
+          APP_VER="${{ steps.ver.outputs.app_ver }}"
           mkdir -p release-assets
-          cp client/app/build/outputs/apk/debug/app-debug.apk "release-assets/phonelink-client-v${CLIENT_VER}.apk"
-          cp host/app/build/outputs/apk/debug/app-debug.apk "release-assets/phonelink-host-v${HOST_VER}.apk"
+          cp client/app/build/outputs/apk/debug/app-debug.apk "release-assets/phonelink-client-v${APP_VER}.apk"
+          cp host/app/build/outputs/apk/debug/app-debug.apk "release-assets/phonelink-host-v${APP_VER}.apk"
           cp scripts/activate-host.sh "release-assets/activate-host.sh"
 
           (
             cd release-assets
-            sha256sum "phonelink-client-v${CLIENT_VER}.apk" "phonelink-host-v${HOST_VER}.apk" activate-host.sh > SHA256SUMS.txt
+            sha256sum "phonelink-client-v${APP_VER}.apk" "phonelink-host-v${APP_VER}.apk" activate-host.sh > SHA256SUMS.txt
           )
 
-          echo "client_ver=${CLIENT_VER}" >> "$GITHUB_OUTPUT"
-          echo "host_ver=${HOST_VER}" >> "$GITHUB_OUTPUT"
+          echo "client_ver=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "host_ver=${APP_VER}" >> "$GITHUB_OUTPUT"
           ls -lh release-assets
 
       - name: Clean up signing keystore file
@@ -210,6 +221,8 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: |
+            APP_VERSION=${{ steps.ver.outputs.app_ver }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
