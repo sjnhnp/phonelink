@@ -271,6 +271,15 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
           return;
         }
 
+        const profileHiddenMatch = subPath.match(/^profiles\/([^/]+)\/hidden$/);
+        if (req.method === 'POST' && profileHiddenMatch) {
+          const profileId = decodeURIComponent(profileHiddenMatch[1]);
+          const body = await readJsonBody(req);
+          const profile = hostManager.setProfileHidden(hostId, profileId, body.hidden === true);
+          sendJson(res, 200, { ok: true, profile });
+          return;
+        }
+
         const profileSwitchMatch = subPath.match(/^profiles\/([^/]+)\/switch$/);
         if (req.method === 'POST' && profileSwitchMatch) {
           const profileId = decodeURIComponent(profileSwitchMatch[1]);

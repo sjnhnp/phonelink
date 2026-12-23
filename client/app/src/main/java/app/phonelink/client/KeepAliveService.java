@@ -1,6 +1,7 @@
 package app.phonelink.client;
 
 import android.app.AlarmManager;
+import android.app.KeyguardManager;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
@@ -14,12 +15,18 @@ import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.media.AudioAttributes;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -39,6 +46,7 @@ public class KeepAliveService extends Service {
     static final String ACTION_START = "app.phonelink.client.START";
     static final String ACTION_RECONNECT = "app.phonelink.client.RECONNECT";
     static final String ACTION_HANGUP = "app.phonelink.client.HANGUP";
+    static final String ACTION_STOP_RINGING = "app.phonelink.client.STOP_RINGING";
     static final String ACTION_TEST_CALL = "app.phonelink.client.TEST_CALL";
     static final String ACTION_STOP = "app.phonelink.client.STOP";
     private static final String ACTION_ALARM_RECONNECT = "app.phonelink.client.ALARM_RECONNECT";
@@ -69,6 +77,9 @@ public class KeepAliveService extends Service {
     private volatile boolean authenticated = false;
     private volatile String activeRingingHostId = null;
     private volatile String activeRingingNumber = "";
+    private Ringtone activeRingtone;
+    private Vibrator activeVibrator;
+    private volatile boolean ringingActive = false;
     private volatile Network activeNetwork = null;
     private volatile String activeLinkSignature = null;
     private volatile String lastNotifTitle = "PhoneLink 保活中";
@@ -159,6 +170,16 @@ public class KeepAliveService extends Service {
         }
     }
 
+    static void stopRinging(Context ctx) {
+        if (!serviceRunning) return;
+        try {
+            Intent i = new Intent(ctx, KeepAliveService.class);
+            i.setAction(ACTION_STOP_RINGING);
+            ctx.startService(i);
+        } catch (Exception ignored) {
+        }
+    }
+
     static void reconnect(Context ctx) {
         ClientConfig cfg = ClientConfig.load(ctx);
         if (!cfg.keepAliveEnabled) {
@@ -244,11 +265,22 @@ public class KeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : ACTION_START;
         if (ACTION_STOP.equals(action)) {
+            stopRingtoneAndVibration();
             KeepAliveWatchdogJob.cancel(this);
             stopForeground(STOP_FOREGROUND_REMOVE);
             NotificationHelper.cancelAll(this);
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if (ACTION_STOP_RINGING.equals(action)) {
+            activeRingingHostId = null;
+            activeRingingNumber = "";
+            stopRingtoneAndVibration();
+            NotificationHelper.cancelIncomingCall(this);
+            if (alertWakeLock != null && alertWakeLock.isHeld()) {
+                alertWakeLock.release();
+            }
+            return START_STICKY;
         }
         if (ACTION_HANGUP.equals(action)) {
             String hostId = intent.getStringExtra(EXTRA_HOST_ID);
@@ -271,6 +303,7 @@ public class KeepAliveService extends Service {
 
         config = ClientConfig.load(this);
         if (!config.keepAliveEnabled) {
+            stopRingtoneAndVibration();
             KeepAliveWatchdogJob.cancel(this);
             stopForeground(STOP_FOREGROUND_REMOVE);
             NotificationHelper.cancelAll(this);
@@ -295,6 +328,7 @@ public class KeepAliveService extends Service {
     public void onDestroy() {
         destroyed = true;
         serviceRunning = false;
+        stopRingtoneAndVibration();
         cancelScheduledReconnect();
         mainHandler.removeCallbacks(networkReconnectTask);
         unregisterNetworkMonitor();
@@ -623,15 +657,76 @@ public class KeepAliveService extends Service {
         if (alertWakeLock != null) {
             alertWakeLock.acquire(45000L);
         }
-        NotificationHelper.showIncomingCall(this, hostId, hostName, displayNumber, contactName, detail);
+
+        PowerManager pm = getSystemService(PowerManager.class);
+        KeyguardManager km = getSystemService(KeyguardManager.class);
+        boolean isScreenOn = pm != null && pm.isInteractive();
+        boolean isLocked = km != null && km.isKeyguardLocked();
+        boolean useFullScreen = !isScreenOn || isLocked;
+
+        NotificationHelper.showIncomingCall(this, hostId, hostName, displayNumber, contactName, detail, useFullScreen);
         mainHandler.post(() -> {
-            try {
-                Intent i = IncomingCallActivity.createIntent(this, hostId, hostName, displayNumber, contactName, detail);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-            } catch (Exception ignored) {
+            if (!ringingActive && hostId.equals(activeRingingHostId)) {
+                startRingtoneAndVibration();
+            }
+            if (useFullScreen && hostId.equals(activeRingingHostId)) {
+                try {
+                    Intent i = IncomingCallActivity.createIntent(this, hostId, hostName, displayNumber, contactName, detail);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } catch (Exception ignored) {
+                }
             }
         });
+    }
+
+    private void startRingtoneAndVibration() {
+        if (ringingActive) return;
+        ringingActive = true;
+        AudioRouteHelper.routeForRingtone(this);
+        try {
+            activeRingtone = RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE));
+            if (activeRingtone != null) {
+                activeRingtone.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build());
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    activeRingtone.setLooping(true);
+                }
+                activeRingtone.play();
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = getSystemService(VibratorManager.class);
+                activeVibrator = vm != null ? vm.getDefaultVibrator() : null;
+            } else {
+                activeVibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (activeVibrator != null && activeVibrator.hasVibrator()) {
+                long[] pattern = new long[]{0, 800, 600};
+                activeVibrator.vibrate(VibrationEffect.createWaveform(pattern, 0));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void stopRingtoneAndVibration() {
+        if (!ringingActive) return;
+        ringingActive = false;
+        try {
+            if (activeRingtone != null && activeRingtone.isPlaying()) activeRingtone.stop();
+        } catch (Exception ignored) {
+        }
+        activeRingtone = null;
+        try {
+            if (activeVibrator != null) activeVibrator.cancel();
+        } catch (Exception ignored) {
+        }
+        activeVibrator = null;
+        AudioRouteHelper.restoreNormal(this);
     }
 
     private void clearIncomingCall(String hostId) {
@@ -639,6 +734,7 @@ public class KeepAliveService extends Service {
             activeRingingHostId = null;
             activeRingingNumber = "";
         }
+        stopRingtoneAndVibration();
         NotificationHelper.cancelIncomingCall(this);
         if (alertWakeLock != null && alertWakeLock.isHeld()) {
             alertWakeLock.release();

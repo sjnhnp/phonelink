@@ -48,7 +48,7 @@ export function CallsPage() {
   }, [searchParams, setSearchParams]);
 
   const appliedProfile = searchParams.get('profile') || '';
-  const profiles = useMemo(() => activeHost?.profiles ?? [], [activeHost?.profiles]);
+  const profiles = useMemo(() => (activeHost?.profiles ?? []).filter(p => !p.hidden), [activeHost?.profiles]);
   const activeProfileLabel = profiles.find(p => p.id === appliedProfile)?.label || appliedProfile;
 
   const setProfileFilter = (profileId: string) => {

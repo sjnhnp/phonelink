@@ -6,13 +6,11 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
-import android.media.AudioAttributes;
-import android.media.RingtoneManager;
 import android.os.Build;
 
 final class NotificationHelper {
     static final String CHANNEL_KEEPALIVE = "phonelink_keepalive";
-    static final String CHANNEL_INCOMING_CALL = "phonelink_incoming_call_v2";
+    static final String CHANNEL_INCOMING_CALL = "phonelink_incoming_call_v3";
     static final String CHANNEL_MESSAGE = "phonelink_message";
 
     static final int ID_KEEPALIVE = 1001;
@@ -32,21 +30,18 @@ final class NotificationHelper {
         keepAlive.setShowBadge(false);
         nm.createNotificationChannel(keepAlive);
 
+        nm.deleteNotificationChannel("phonelink_incoming_call_v2");
+
         NotificationChannel call = new NotificationChannel(
             CHANNEL_INCOMING_CALL,
             "远程来电提醒",
             NotificationManager.IMPORTANCE_HIGH
         );
-        call.setDescription("来电时全屏亮屏弹出接听界面并响铃");
+        call.setDescription("来电时锁屏全屏接听、亮屏横幅快捷接听/挂断（铃声由客户端统一控制）");
         call.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-        call.enableVibration(true);
-        call.setVibrationPattern(new long[]{0, 800, 600, 800});
+        call.enableVibration(false);
+        call.setSound(null, null);
         call.setBypassDnd(true);
-        AudioAttributes attrs = new AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build();
-        call.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), attrs);
         nm.createNotificationChannel(call);
 
         NotificationChannel msg = new NotificationChannel(
@@ -94,6 +89,10 @@ final class NotificationHelper {
     }
 
     static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String contactName, String detail) {
+        showIncomingCall(ctx, hostId, hostName, number, contactName, detail, true);
+    }
+
+    static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String contactName, String detail, boolean useFullScreen) {
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm == null) return;
 
@@ -140,10 +139,14 @@ final class NotificationHelper {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setFullScreenIntent(fullScreenPi, true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(fullScreenPi)
             .addAction(new Notification.Action.Builder(null, "接听", answerPi).build())
             .addAction(new Notification.Action.Builder(null, "挂断", rejectPi).build());
+
+        if (useFullScreen) {
+            builder.setFullScreenIntent(fullScreenPi, true);
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);

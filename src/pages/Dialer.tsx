@@ -40,7 +40,7 @@ export function Dialer() {
   const online = wsStatus === 'online' && Boolean(activeHost?.connected);
   const call = activeHost?.call ?? { state: 'unknown', number: '', at: null };
   const inCall = call.state === 'ringing' || call.state === 'offhook' || audio.phase !== 'idle';
-  const profiles = useMemo(() => activeHost?.profiles ?? [], [activeHost?.profiles]);
+  const profiles = useMemo(() => (activeHost?.profiles ?? []).filter(p => !p.hidden), [activeHost?.profiles]);
   const selectedProfile = useMemo(
     () => profiles.find(p => p.id === selectedProfileId) ?? null,
     [profiles, selectedProfileId]

@@ -43,6 +43,7 @@
     const alertBody = isEncryptedBody(message.body) ? message.body : message.body.slice(0, 120);
     ```
   - 确保 `syncHost()` 继续通过 `...status` 透传 `e2eePublicKey` 与 `e2eeClientEnabled`。
+  - 保留 `setProfileHidden()` 与 `hidden_profiles` meta 持久化，支持按 `hostId` 隐藏/恢复未激活的历史 SIM 卡（已激活卡永不隐藏，兼容 BeeSIM 远程切卡）。
   - `onEvent()` 中 `message.event === 'media'` 时保留 `message.data?.error` 告警日志。
 
 ### 桥接音频与来电号码兼容（`bridge/telephony/`）
@@ -83,6 +84,7 @@
   - 处理 `alert` 且 `kind === "sms"` 时，实时读取 `ClientConfig.load(this).e2eePrivateKey`，调用 `E2eeCrypto.decryptForNotification(privKey, body)` 后再通知。
 - **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java`**
   - 在 `ringing` 阶段收到后续非空来电号码时，刷新通知与 `IncomingCallActivity` 显示（避免来电页面停留在「未知号码」）。
+  - 后台来电按锁屏/息屏状态确定性分流（锁屏/息屏走 `FullScreenIntent` + `IncomingCallActivity`，亮屏解锁仅弹高优先级横幅通知带「接听/挂断」），并由 `KeepAliveService` 作为唯一铃声/震动源（`phonelink_incoming_call_v3` 静默通道，避免双响）。
   - 使用 `ContactsHelper`（`READ_CONTACTS`）在主力机本地将号码映射为系统通讯录姓名（如「小明」），绝不上传服务器。
 - **`client/app/src/main/java/app/phonelink/client/ContactsHelper.java` / `src/lib/contacts.ts`**
   - 仅在主力机本地读取通讯录姓名并匹配来电画面、通知、通话记录与短信会话标题。

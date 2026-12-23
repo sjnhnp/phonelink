@@ -89,6 +89,7 @@ export interface NumberProfile {
   wifiCallingRegistered: boolean | null;
   switchTarget: string;
   source: 'manual' | 'config' | 'device';
+  hidden?: boolean;
 }
 
 export interface SwitchCapability {

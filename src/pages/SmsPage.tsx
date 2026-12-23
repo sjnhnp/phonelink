@@ -80,7 +80,7 @@ export function SmsPage() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => setDraftQ(appliedQ), [appliedQ]);
 
-  const profiles = useMemo(() => activeHost?.profiles ?? [], [activeHost?.profiles]);
+  const profiles = useMemo(() => (activeHost?.profiles ?? []).filter(p => !p.hidden), [activeHost?.profiles]);
   const online = wsStatus === 'online' && Boolean(activeHost?.connected);
 
   const [messages, setMessages] = useState<SmsMessage[]>([]);

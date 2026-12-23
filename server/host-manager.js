@@ -100,8 +100,24 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
     return entry;
   }
 
+  function getHiddenProfileIds(hostId) {
+    try {
+      const raw = store.getMeta(hostId, 'hidden_profiles');
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return new Set(Array.isArray(parsed) ? parsed.filter(v => typeof v === 'string' && v) : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  function setHiddenProfileIds(hostId, ids) {
+    store.setMeta(hostId, 'hidden_profiles', JSON.stringify([...ids].sort()));
+  }
+
   function buildProfiles(entry) {
     const manualRows = store.listProfiles(entry.id);
+    const hiddenIds = getHiddenProfileIds(entry.id);
     const subs = (entry.state.subscriptions || []).map(normalizeSub).filter(Boolean);
 
     // Combine config profiles + manual SQLite profiles (manual overrides config by id)
@@ -182,6 +198,7 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
         wifiCallingRegistered: sub ? sub.wifiCallingRegistered : false,
         switchTarget: cfg.switchTarget || '',
         source: cfg.source,
+        hidden: !sub?.active && hiddenIds.has(cfg.id),
       });
     }
 
@@ -218,6 +235,7 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
         wifiCallingRegistered: sub.wifiCallingRegistered,
         switchTarget: '',
         source: 'device',
+        hidden: !sub.active && hiddenIds.has(stableId),
       });
     }
 
@@ -620,6 +638,22 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       const deleted = store.deleteProfile(entry.id, profileId);
       publishState(entry);
       return deleted;
+    },
+
+    setProfileHidden(hostId, profileId, hidden) {
+      const entry = requireHost(hostId);
+      validateProfileId(profileId);
+      const current = buildProfiles(entry).find(p => p.id === profileId);
+      if (!current) throw new Error('未知号码配置');
+      if (hidden && current.active) {
+        throw new Error('不能隐藏当前已激活的 SIM 卡');
+      }
+      const hiddenIds = getHiddenProfileIds(entry.id);
+      if (hidden) hiddenIds.add(profileId);
+      else hiddenIds.delete(profileId);
+      setHiddenProfileIds(entry.id, hiddenIds);
+      publishState(entry);
+      return buildProfiles(entry).find(p => p.id === profileId) ?? null;
     },
 
     async switchProfile(hostId, profileId, { confirm = false, timeoutMs = 35000, registrationWaitMs = 12000 } = {}) {

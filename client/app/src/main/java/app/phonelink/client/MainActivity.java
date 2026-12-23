@@ -459,6 +459,10 @@ public class MainActivity extends Activity {
         String path = intent != null ? intent.getStringExtra(EXTRA_PATH) : null;
         String hostId = intent != null ? intent.getStringExtra(EXTRA_HOST_ID) : null;
         boolean autoAnswer = intent != null && intent.getBooleanExtra(EXTRA_AUTO_ANSWER, false);
+        if (autoAnswer) {
+            KeepAliveService.stopRinging(this);
+            NotificationHelper.cancelIncomingCall(this);
+        }
         String url = cfg.buildWebUrl(path, hostId, autoAnswer);
         webView.loadUrl(url);
     }

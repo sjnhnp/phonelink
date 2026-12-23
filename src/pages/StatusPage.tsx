@@ -8,6 +8,8 @@ import {
   Copy,
   Download,
   Edit2,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   LogOut,
@@ -86,6 +88,7 @@ export function StatusPage({
   const [saving, setSaving] = useState(false);
   const [switchingId, setSwitchingId] = useState('');
   const [confirmSwitchId, setConfirmSwitchId] = useState('');
+  const [showHiddenProfiles, setShowHiddenProfiles] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'warn' | 'danger' | 'neutral'; text: string; profileId?: string } | null>(null);
   const [apkInfo, setApkInfo] = useState<{
     available: boolean;
@@ -365,6 +368,25 @@ export function StatusPage({
         method: 'DELETE',
       });
       setFeedback({ tone: 'ok', text: `已移除人工绑定 ${profileId}` });
+    } catch (err) {
+      setFeedback({ tone: 'danger', text: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  const handleSetHidden = async (profile: NumberProfile, hidden: boolean) => {
+    if (!activeHostId) return;
+    setFeedback(null);
+    try {
+      await apiFetch(`/api/hosts/${encodeURIComponent(activeHostId)}/profiles/${encodeURIComponent(profile.id)}/hidden`, {
+        method: 'POST',
+        body: JSON.stringify({ hidden }),
+      });
+      setFeedback({
+        tone: 'ok',
+        text: hidden
+          ? `已隐藏历史卡「${profile.label}」，可在下方「已隐藏的历史卡」随时恢复`
+          : `已恢复显示「${profile.label}」`,
+      });
     } catch (err) {
       setFeedback({ tone: 'danger', text: err instanceof Error ? err.message : String(err) });
     }
@@ -757,12 +779,12 @@ export function StatusPage({
           )}
 
           <div className="settings-group">
-            {profiles.length === 0 ? (
+            {profiles.filter(p => !p.hidden).length === 0 ? (
               <div className="settings-row">
-                <span className="muted">暂无号码配置</span>
+                <span className="muted">{profiles.some(p => p.hidden) ? '当前无可见号码（历史卡已隐藏）' : '暂无号码配置'}</span>
               </div>
             ) : (
-              profiles.map(p => (
+              profiles.filter(p => !p.hidden).map(p => (
                 <div key={p.id} className="feed-row" style={{ background: 'transparent' }}>
                   <div className="feed-row__top">
                     <div className="row" style={{ gap: 6, minWidth: 0, flex: 1 }}>
@@ -790,6 +812,16 @@ export function StatusPage({
                       <button type="button" className="icon-btn icon-btn--sm" title="编辑" onClick={() => openEdit(p)}>
                         <Edit2 size={15} />
                       </button>
+                      {!p.active && (
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn--sm"
+                          title="隐藏历史卡"
+                          onClick={() => void handleSetHidden(p, true)}
+                        >
+                          <EyeOff size={15} />
+                        </button>
+                      )}
                       {p.source === 'manual' && (
                         <button type="button" className="icon-btn icon-btn--sm" title="删除" onClick={() => void handleDelete(p.id)}>
                           <Trash2 size={15} />
@@ -825,6 +857,50 @@ export function StatusPage({
                   )}
                 </div>
               ))
+            )}
+            {profiles.some(p => p.hidden) && (
+              <>
+                <div
+                  className="settings-row settings-row--clickable"
+                  onClick={() => setShowHiddenProfiles(v => !v)}
+                >
+                  <div className="settings-row__main">
+                    <span className="settings-row__sub">
+                      已隐藏 {profiles.filter(p => p.hidden).length} 张历史卡
+                    </span>
+                  </div>
+                  <span className="muted" style={{ fontSize: 12.5 }}>
+                    {showHiddenProfiles ? '收起' : '显示'}
+                  </span>
+                </div>
+                {showHiddenProfiles &&
+                  profiles
+                    .filter(p => p.hidden)
+                    .map(p => (
+                      <div key={p.id} className="feed-row" style={{ background: 'transparent', opacity: 0.65 }}>
+                        <div className="feed-row__top">
+                          <div className="row" style={{ gap: 6, minWidth: 0, flex: 1 }}>
+                            <strong style={{ fontSize: 14, whiteSpace: 'nowrap', flexShrink: 0 }}>{p.label}</strong>
+                            <span className="mono muted" style={{ fontSize: 12 }}>
+                              {p.phoneNumber || '号码未知'}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--sm"
+                            style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                            onClick={() => void handleSetHidden(p, false)}
+                          >
+                            <Eye size={13} /> 恢复
+                          </button>
+                        </div>
+                        <div className="muted mono" style={{ fontSize: 11.5 }}>
+                          ICCID {p.iccid || '未知'}
+                          {p.subscriptionId != null ? ` · subId=${p.subscriptionId}` : ''}
+                        </div>
+                      </div>
+                    ))}
+              </>
             )}
           </div>
         </>

@@ -9,14 +9,8 @@ import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.media.AudioAttributes;
-import android.media.Ringtone;
-import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
-import android.os.VibratorManager;
 import android.view.Gravity;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -31,8 +25,6 @@ public class IncomingCallActivity extends Activity {
     private static final String EXTRA_DETAIL = "detail";
 
     private String hostId;
-    private Ringtone ringtone;
-    private Vibrator vibrator;
     private boolean receiverRegistered = false;
 
     private final BroadcastReceiver callEndedReceiver = new BroadcastReceiver() {
@@ -40,7 +32,6 @@ public class IncomingCallActivity extends Activity {
         public void onReceive(Context context, Intent intent) {
             String endedHost = intent.getStringExtra(KeepAliveService.EXTRA_HOST_ID);
             if (endedHost == null || endedHost.equals(hostId)) {
-                stopAlert();
                 finish();
             }
         }
@@ -67,7 +58,6 @@ public class IncomingCallActivity extends Activity {
         enableLockScreenDisplay();
         bindUi(getIntent());
         registerEndReceiver();
-        startAlert();
     }
 
     @Override
@@ -79,7 +69,6 @@ public class IncomingCallActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        stopAlert();
         if (receiverRegistered) {
             try {
                 unregisterReceiver(callEndedReceiver);
@@ -173,7 +162,6 @@ public class IncomingCallActivity extends Activity {
 
         Button rejectBtn = makeCircleButton("挂断", "#EF4444");
         rejectBtn.setOnClickListener(v -> {
-            stopAlert();
             Intent hangup = new Intent(this, KeepAliveService.class);
             hangup.setAction(KeepAliveService.ACTION_HANGUP);
             hangup.putExtra(KeepAliveService.EXTRA_HOST_ID, hostId);
@@ -183,7 +171,7 @@ public class IncomingCallActivity extends Activity {
 
         Button answerBtn = makeCircleButton("接听", "#22C55E");
         answerBtn.setOnClickListener(v -> {
-            stopAlert();
+            KeepAliveService.stopRinging(this);
             NotificationHelper.cancelIncomingCall(this);
             KeyguardManager km = getSystemService(KeyguardManager.class);
             if (km != null && km.isKeyguardLocked()) {
@@ -248,50 +236,6 @@ public class IncomingCallActivity extends Activity {
             registerReceiver(callEndedReceiver, filter);
         }
         receiverRegistered = true;
-    }
-
-    private void startAlert() {
-        AudioRouteHelper.routeForRingtone(this);
-        try {
-            ringtone = RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE));
-            if (ringtone != null) {
-                ringtone.setAudioAttributes(new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build());
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    ringtone.setLooping(true);
-                }
-                ringtone.play();
-            }
-        } catch (Exception ignored) {
-        }
-
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                VibratorManager vm = getSystemService(VibratorManager.class);
-                vibrator = vm != null ? vm.getDefaultVibrator() : null;
-            } else {
-                vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-            }
-            if (vibrator != null && vibrator.hasVibrator()) {
-                long[] pattern = new long[]{0, 800, 600};
-                vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0));
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void stopAlert() {
-        try {
-            if (ringtone != null && ringtone.isPlaying()) ringtone.stop();
-        } catch (Exception ignored) {
-        }
-        try {
-            if (vibrator != null) vibrator.cancel();
-        } catch (Exception ignored) {
-        }
-        AudioRouteHelper.restoreNormal(this);
     }
 
     private int dp(int v) {
