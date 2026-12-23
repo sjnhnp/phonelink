@@ -264,7 +264,7 @@ public final class TelephonyCore {
             if (callNumberSeq != endedSeq) return;
             try {
                 Bundle query = new Bundle();
-                query.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "date DESC LIMIT 1");
+                query.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "date DESC");
                 String found = platform.queryCallLog(new String[]{"number", "date"}, query, cursor -> {
                     if (!cursor.moveToFirst()) return "";
                     long date = cursor.isNull(1) ? 0L : cursor.getLong(1);

@@ -116,7 +116,7 @@ location / {
 
 ### 2. 安装并激活备用机托管端 APK（插卡备用机）
 
-从 [GitHub Releases](https://github.com/shellus/phonelink/releases/latest) 下载 `phonelink-host-v*.apk` 与 `activate-host.sh`（支持 `arm64-v8a` Android 12+ 设备）：
+从 [GitHub Releases](https://github.com/shellus/phonelink/releases/latest) 下载 `phonelink-host-v*.apk` 与 `activate-host.sh`（支持 `arm64-v8a` Android 11+ 设备）：
 
 ```bash
 adb install -r phonelink-host-v*.apk
@@ -125,7 +125,7 @@ adb install -r phonelink-host-v*.apk
 首次打开托管端 App，填写服务端地址、`hostId` 与对应的 `token`（与 `config.yaml` 中 `hosts[]` 一致），然后通过 USB 执行有线激活命令，激活完成后即可拔线运行（手机每次重启后需重新执行一次激活）：
 
 ```bash
-adb shell "$(cat activate-host.sh)"
+adb push activate-host.sh /data/local/tmp/activate-host.sh && adb shell sh /data/local/tmp/activate-host.sh
 ```
 
 激活命令会同时授予 Android 13+ 通知权限。若需使用远程 STK 切卡，建议关闭托管机锁屏密码以支持息屏自动唤醒切卡。常用维护命令：

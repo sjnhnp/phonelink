@@ -22,6 +22,13 @@ public final class HostService extends Service {
     static volatile boolean running;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService control = Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService callLogWorker = Executors.newSingleThreadScheduledExecutor();
+    private final Object callTrackLock = new Object();
+    private String lastCallState = "idle";
+    private long lastCallStartedAt = 0L;
+    private boolean lastCallHadNumber = false;
+    private long hostCallSeq = 0L;
+    private int lastCallSubId = -1;
     private final OkHttpClient http = new OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build();
     private volatile IHostBridge bridge;
     private volatile WebSocket socket;
@@ -85,7 +92,11 @@ public final class HostService extends Service {
                 event.put("v", 2);
                 String evName = event.optString("event");
                 if (evName.equals("call")) {
-                    capture.state(event.getString("eventId"));
+                    String evId = event.getString("eventId");
+                    capture.state(evId);
+                    if (!evId.startsWith("resync:")) {
+                        trackCallForLogBackfill(event.optJSONObject("data"));
+                    }
                 } else if (evName.equals("sms")) {
                     JSONObject smsData = event.optJSONObject("data");
                     if (!encryptSmsIfConfigured(smsData)) {
@@ -624,6 +635,113 @@ public final class HostService extends Service {
         return ensureHostKeyPair(this);
     }
 
+    private static String cleanCallerNumber(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (
+            trimmed.isEmpty() ||
+            trimmed.equals("-1") ||
+            trimmed.equals("-2") ||
+            trimmed.equals("-3") ||
+            trimmed.equalsIgnoreCase("unknown")
+        ) {
+            return "";
+        }
+        return trimmed;
+    }
+
+    private void trackCallForLogBackfill(JSONObject callData) {
+        if (callData == null) return;
+        String state = callData.optString("state", "idle");
+        String num = cleanCallerNumber(callData.optString("number", ""));
+        int subId = callData.optInt("subscriptionId", -1);
+        long endedSeq = 0L;
+        long startedAt = 0L;
+        int endedSubId = -1;
+        boolean shouldBackfill = false;
+        synchronized (callTrackLock) {
+            boolean isLive = state.equals("ringing") || state.equals("offhook");
+            boolean wasLive = lastCallState.equals("ringing") || lastCallState.equals("offhook");
+            if (isLive && !wasLive) {
+                hostCallSeq++;
+                lastCallStartedAt = System.currentTimeMillis();
+                lastCallHadNumber = !num.isEmpty();
+                lastCallSubId = subId > 0 ? subId : -1;
+            } else if (isLive) {
+                if (!num.isEmpty()) lastCallHadNumber = true;
+                if (subId > 0) lastCallSubId = subId;
+            } else if (wasLive) {
+                endedSeq = hostCallSeq;
+                startedAt = lastCallStartedAt;
+                endedSubId = subId > 0 ? subId : lastCallSubId;
+                shouldBackfill = !(lastCallHadNumber || !num.isEmpty()) && startedAt > 0L;
+                lastCallHadNumber = false;
+                lastCallSubId = -1;
+            }
+            lastCallState = state;
+        }
+        if (shouldBackfill && checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            scheduleHostCallLogBackfill(endedSeq, startedAt, endedSubId, 800L, 2);
+        }
+    }
+
+    private void scheduleHostCallLogBackfill(long endedSeq, long startedAt, int subId, long delayMs, int retriesLeft) {
+        if (stopped) return;
+        callLogWorker.schedule(() -> {
+            if (stopped) return;
+            synchronized (callTrackLock) {
+                if (hostCallSeq != endedSeq) return;
+            }
+            if (checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            try (android.database.Cursor cursor = getContentResolver().query(
+                android.provider.CallLog.Calls.CONTENT_URI,
+                new String[] { android.provider.CallLog.Calls.NUMBER, android.provider.CallLog.Calls.DATE },
+                null,
+                null,
+                android.provider.CallLog.Calls.DATE + " DESC"
+            )) {
+                String found = "";
+                if (cursor != null && cursor.moveToFirst()) {
+                    long date = cursor.isNull(1) ? 0L : cursor.getLong(1);
+                    if (date >= startedAt - 15000L) {
+                        found = cleanCallerNumber(cursor.isNull(0) ? "" : cursor.getString(0));
+                    }
+                }
+                if (!found.isEmpty()) {
+                    synchronized (callTrackLock) {
+                        if (hostCallSeq != endedSeq) return;
+                    }
+                    JSONObject data = HostRtc.json(
+                        "state", "idle",
+                        "number", found,
+                        "at", System.currentTimeMillis(),
+                        "phase", "idle",
+                        "precise", false,
+                        "foreground", "idle",
+                        "background", "idle",
+                        "ringing", "idle"
+                    );
+                    if (subId > 0) data.put("subscriptionId", subId);
+                    send(HostRtc.json(
+                        "v", 2,
+                        "t", "event",
+                        "event", "call",
+                        "eventId", "calllog:" + java.util.UUID.randomUUID(),
+                        "data", data
+                    ));
+                    return;
+                }
+            } catch (Exception err) {
+                android.util.Log.w("PhoneLinkHost", "Host CallLog backfill failed", err);
+            }
+            if (retriesLeft > 0 && !stopped) {
+                scheduleHostCallLogBackfill(endedSeq, startedAt, subId, 1500L, retriesLeft - 1);
+            }
+        }, delayMs, TimeUnit.MILLISECONDS);
+    }
+
     private void send(JSONObject value) {
         WebSocket target = socket;
         if (target != null && target.queueSize() < 1048576) target.send(value.toString());
@@ -653,6 +771,7 @@ public final class HostService extends Service {
             if (boundBinder != null) boundBinder.unlinkToDeath(bridgeDead, 0);
         } catch (Exception ignored) {}
         control.shutdownNow();
+        callLogWorker.shutdownNow();
         synchronized (events) {
             journal.close();
         }

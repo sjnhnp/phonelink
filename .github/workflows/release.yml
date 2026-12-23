@@ -177,7 +177,7 @@ jobs:
               docker pull ghcr.io/${{ github.repository }}:${{ steps.ver.outputs.tag_name }}
               ```
             - **主力机客户端 APK**：`phonelink-client-v${{ steps.pkg.outputs.client_ver }}.apk`
-            - **备用机托管端 APK**：`phonelink-host-v${{ steps.pkg.outputs.host_ver }}.apk`（`arm64-v8a`，Android 11+；更新后需通过 USB 执行 `adb shell "$(cat activate-host.sh)"` 重新激活）
+            - **备用机托管端 APK**：`phonelink-host-v${{ steps.pkg.outputs.host_ver }}.apk`（`arm64-v8a`，Android 11+；更新后通过 USB 执行 `adb push activate-host.sh /data/local/tmp/activate-host.sh && adb shell sh /data/local/tmp/activate-host.sh` 重新激活，兼容 PowerShell/cmd/bash）
             - **校验文件**：`SHA256SUMS.txt`
 
             > 所有产物均在 `${{ github.repository }}` 的 GitHub Actions 中构建，不包含任何私有服务器地址或凭据。

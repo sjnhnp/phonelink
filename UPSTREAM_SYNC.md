@@ -53,7 +53,7 @@
   - 有 `incall_music -> TELEPHONY_TX` 路由时维持严格校验（并在立体声落空时自动回退 `CHANNEL_OUT_MONO`）；若 ROM 根本未将 `incall_music` 路由至 `TELEPHONY_TX`，则允许直接放行已处于 `active && telephony` 的 `voice_tx` 输出。
 - **`scripts/activate-host.sh` / `host/app/src/main/java/app/phonelink/host/Activation.java`**
   - 保留上游移除 `pm grant app.phonelink.host android.permission.POST_NOTIFICATIONS` 的修复（避免 MIUI/HyperOS 权限云同步回滚强杀进程）。
-  - 按 `ro.build.version.sdk` 动态决定是否传递 `--no-restart`（Android 12+ 保留 `--no-restart`，Android 11 省略以避免 `Error: Unknown option: --no-restart`）。
+  - 按 `ro.build.version.sdk` 动态使用 `if/else`（默认回退 `0`，Android 12+ 启动 `PrivilegeAnchor` 并带 `--no-restart`，Android 11 直接省略 `--no-restart` 避免 `Error: Unknown option: --no-restart`）；激活命令统一推荐跨平台 `adb push activate-host.sh /data/local/tmp/activate-host.sh && adb shell sh /data/local/tmp/activate-host.sh`（避免 Windows PowerShell `$(cat ...)` 将脚本拼成 `#` 注释行）。
 - **`bridge/telephony/ShellPlatform.java` / `CallState.java` / `TelephonyCore.java`**
   - 通过 `ACTION_PHONE_STATE_CHANGED`（`EXTRA_INCOMING_NUMBER`）与 `telephony.registry` Binder dump（`mCallIncomingNumber`）实时获取响铃号码，过滤 `-1`/`-2`/`-3`/`unknown` 占位值，通话结束后清理旧号码并在空号时从 `content://call_log/calls` 延迟回填真实号码。
   - 兼容 Android 11（API 30）：移除 `AttributionSource` 硬类型依赖、`queryProvider()` 兼容旧版 `query(String, String, ...)` 签名、`receive()` 兼容 8 参数 `registerReceiverWithFeature`（及 7 参数 `registerReceiver`）、精确通话监听回退 `ITelephonyRegistry.listenForSubscriber` + `PhoneStateListener` 掩码、短信发送回退 `SmsManager.getSmsManagerForSubscriptionId(subId)`。
@@ -68,6 +68,7 @@
   - 保留 `events.event()` 中 `evName.equals("sms")` 时的加密（失败则 `return` 拒绝明文上报）。
   - 保留 `op.equals("send")` 时对 `PLE2EE1:` 正文解密后再调用 `bridge.request(...)`（失败直接抛错）。
   - 保留 `op.equals("status")` 注入 `e2eePublicKey` / `e2eeClientEnabled`，以及 `op.equals("history")` 逐条加密 `messages[]`。
+  - 保留 `READ_CALL_LOG` 可选权限（仅由用户在 App 内手动授权，禁止写入 `activate-host.sh` `pm grant`）及 `HostService` 挂断后 `CallLog` 延迟回填兜底，用于 Android 11 / MIUI 12.5 `shell` 无 `READ_CALL_LOG` 权限时的备用机物理拨号盘呼出取号。
 - **`host/app/src/main/java/app/phonelink/host/MainActivity.java`**
   - 保留 `e2eePublicKey`（可选）输入框、校验与 `SharedPreferences("host")` 保存逻辑，以及本机发送加密指纹展示。
 - **`host/app/build.gradle`**

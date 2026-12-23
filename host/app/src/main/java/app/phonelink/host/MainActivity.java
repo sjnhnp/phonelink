@@ -11,15 +11,21 @@ import android.widget.*;
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView statuses;
+    private Button callLogBtn;
     private EditText origin, hostId, token, e2eePublicKey;
     private final Runnable refresh = new Runnable() {
         public void run() {
+            boolean hasCallLog = checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == android.content.pm.PackageManager.PERMISSION_GRANTED;
             statuses.setText(
                 "特权进程：" + HostService.bridgeState
                     + "\n\n服务端：" + HostService.connection
                     + "\n\n媒体：" + HostService.media
+                    + "\n\n通话记录权限：" + (hasCallLog ? "已授权（支持备用机拨出取号）" : "未授权（仅影响备用机直接拨出取号）")
                     + "\n\n最近退出原因：\n" + ExitReasonHelper.formatRecentExits(MainActivity.this, 3, true)
             );
+            if (callLogBtn != null) {
+                callLogBtn.setVisibility(hasCallLog ? android.view.View.GONE : android.view.View.VISIBLE);
+            }
             main.postDelayed(this, 1000);
         }
     };
@@ -121,6 +127,12 @@ public final class MainActivity extends Activity {
         activation.setText("未激活时：插 USB，在电脑执行\n" + Activation.COMMAND);
         activation.setTextIsSelectable(true);
         body.addView(activation);
+
+        callLogBtn = new Button(this);
+        callLogBtn.setText("授权通话记录（备用机直接拨出取号）");
+        callLogBtn.setMinHeight((int) (48 * getResources().getDisplayMetrics().density));
+        callLogBtn.setOnClickListener(view -> requestPermissions(new String[]{android.Manifest.permission.READ_CALL_LOG}, 1001));
+        body.addView(callLogBtn);
 
         button(body, "停止托管", () -> stopService(new Intent(this, HostService.class)));
 
