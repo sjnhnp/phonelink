@@ -51,6 +51,8 @@
   - 新增 `hasRoutedIncallMusic(dump)`：识别 `incall_music` 无 `TELEPHONY_TX` 路由的 ROM（如 `<route sink="Telephony Tx" sources="voice_tx"/>`）。
 - **`bridge/telephony/CallAudio.java`**
   - 有 `incall_music -> TELEPHONY_TX` 路由时维持严格校验（并在立体声落空时自动回退 `CHANNEL_OUT_MONO`）；若 ROM 根本未将 `incall_music` 路由至 `TELEPHONY_TX`，则允许直接放行已处于 `active && telephony` 的 `voice_tx` 输出。
+- **`scripts/activate-host.sh` / `host/app/src/main/java/app/phonelink/host/Activation.java`**
+  - 按 `ro.build.version.sdk` 动态决定是否传递 `--no-restart`（Android 12+ 保留 `--no-restart`，Android 11 省略以避免 `Error: Unknown option: --no-restart`）。
 - **`bridge/telephony/ShellPlatform.java` / `CallState.java` / `TelephonyCore.java`**
   - 通过 `ACTION_PHONE_STATE_CHANGED`（`EXTRA_INCOMING_NUMBER`）与 `telephony.registry` Binder dump（`mCallIncomingNumber`）实时获取响铃号码，过滤 `-1`/`-2`/`-3`/`unknown` 占位值，通话结束后清理旧号码并在空号时从 `content://call_log/calls` 延迟回填真实号码。
   - 兼容 Android 11（API 30）：移除 `AttributionSource` 硬类型依赖、`queryProvider()` 兼容旧版 `query(String, String, ...)` 签名、精确通话监听回退 `ITelephonyRegistry.listenForSubscriber` + `PhoneStateListener` 掩码、短信发送回退 `SmsManager.getSmsManagerForSubscriptionId(subId)`。
