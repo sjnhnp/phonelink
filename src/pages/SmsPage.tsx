@@ -129,12 +129,15 @@ export function SmsPage() {
   }, [searchParams]);
 
   // Default active profile for compose
+  const prevHostIdRef = useRef(activeHostId);
   useEffect(() => {
+    const hostChanged = prevHostIdRef.current !== activeHostId;
+    prevHostIdRef.current = activeHostId;
     if (!profiles.length) {
       setComposeProfileId('');
       return;
     }
-    if (!composeProfileId || !profiles.some(p => p.id === composeProfileId)) {
+    if (hostChanged || !composeProfileId || !profiles.some(p => p.id === composeProfileId)) {
       const firstActive = profiles.find(p => p.active) ?? profiles[0];
       setComposeProfileId(firstActive.id);
     }
@@ -621,6 +624,7 @@ export function SmsPage() {
         {activeThreadNumber && (
           <div className="chat-composer">
             <ProfilePicker
+              key={activeHostId || 'none'}
               id="reply-profile"
               profiles={profiles}
               selectedId={replyProfileId}
@@ -705,6 +709,7 @@ export function SmsPage() {
 
         <div className="subpage__body">
           <ProfilePicker
+            key={activeHostId || 'none'}
             id="compose-profile"
             label="发信本机号码"
             profiles={profiles}

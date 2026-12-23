@@ -35,6 +35,7 @@ export function Dialer() {
   const [confirmOp, setConfirmOp] = useState<string | null>(null);
   const confirmTimer = useRef<number | null>(null);
   const autoAnsweredRef = useRef(false);
+  const prevHostIdRef = useRef(activeHostId);
 
   const online = wsStatus === 'online' && Boolean(activeHost?.connected);
   const call = activeHost?.call ?? { state: 'unknown', number: '', at: null };
@@ -46,13 +47,16 @@ export function Dialer() {
   );
 
   useEffect(() => {
+    const hostChanged = prevHostIdRef.current !== activeHostId;
+    prevHostIdRef.current = activeHostId;
     if (!profiles.length) {
       setSelectedProfileId('');
       return;
     }
-    if (!selectedProfileId || !profiles.some(p => p.id === selectedProfileId)) {
+    if (hostChanged || !selectedProfileId || !profiles.some(p => p.id === selectedProfileId)) {
       const firstActive = profiles.find(p => p.active) ?? profiles[0];
       setSelectedProfileId(firstActive.id);
+      if (hostChanged) setFeedback('');
     }
   }, [profiles, selectedProfileId, activeHostId]);
 
@@ -256,6 +260,7 @@ export function Dialer() {
       <div className="dialer-wrap">
         <div className="sim-bar">
           <ProfilePicker
+            key={activeHostId || 'none'}
             id="dial-profile"
             profiles={profiles}
             selectedId={selectedProfileId}

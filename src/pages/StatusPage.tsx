@@ -649,21 +649,36 @@ export function StatusPage({
             <span className="muted">尚无已配置的托管线路</span>
           </div>
         ) : (
-          hosts.map(host => (
-            <div
-              key={host.id}
-              className={`settings-row ${hosts.length > 1 ? 'settings-row--clickable' : ''}`}
-              onClick={() => {
-                if (hosts.length > 1) setActiveHostId(host.id);
-              }}
-            >
-              <div className="settings-row__main">
-                <div className="row" style={{ gap: 6 }}>
-                  <span className="settings-row__label">{host.name}</span>
-                  <span className="muted mono" style={{ fontSize: 12 }}>
-                    {host.id}
-                  </span>
-                </div>
+          hosts.map(host => {
+            const isSelectedHost = hosts.length > 1 && host.id === activeHostId;
+            return (
+              <div
+                key={host.id}
+                className={`settings-row ${hosts.length > 1 ? 'settings-row--clickable' : ''}`}
+                style={
+                  isSelectedHost
+                    ? {
+                        background: 'var(--accent-soft, rgba(56, 189, 248, 0.08))',
+                        boxShadow: 'inset 3px 0 0 var(--accent)',
+                      }
+                    : undefined
+                }
+                onClick={() => {
+                  if (hosts.length > 1) setActiveHostId(host.id);
+                }}
+              >
+                <div className="settings-row__main">
+                  <div className="row" style={{ gap: 6 }}>
+                    <span className="settings-row__label">{host.name}</span>
+                    <span className="muted mono" style={{ fontSize: 12 }}>
+                      {host.id}
+                    </span>
+                    {isSelectedHost && (
+                      <span className="pill" style={{ color: 'var(--accent)', fontSize: 11, padding: '1px 6px' }}>
+                        当前查看
+                      </span>
+                    )}
+                  </div>
                 <span className="settings-row__sub">
                   信令 {host.call.precise ? '就绪' : '等待'} · WebRTC {host.webrtc?.phase ?? 'disconnected'} ·{' '}
                   {host.switchCapability
@@ -700,7 +715,8 @@ export function StatusPage({
                 </span>
               </div>
             </div>
-          ))
+            );
+          })
         )}
       </div>
 
