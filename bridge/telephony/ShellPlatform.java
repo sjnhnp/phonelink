@@ -475,9 +475,26 @@ final class ShellPlatform {
         Class<?> receiverType = Class.forName("android.content.IIntentReceiver");
         Object receiver = Proxy.newProxyInstance(receiverType.getClassLoader(), new Class<?>[]{receiverType},
             (proxy, method, args) -> method.getName().equals("asBinder") ? binder : null);
-        activityManager.getClass().getMethod("registerReceiverWithFeature", Class.forName("android.app.IApplicationThread"), String.class, String.class, String.class,
-            receiverType, IntentFilter.class, String.class, int.class, int.class)
-            .invoke(activityManager, null, callingPackage, null, "phone-telephony", receiver, filter, null, 0, 0);
+        Class<?> appThreadType = Class.forName("android.app.IApplicationThread");
+        Class<?> amClass = activityManager.getClass();
+        try {
+            // Android 12+ (9 params: includes receiverId)
+            amClass.getMethod("registerReceiverWithFeature", appThreadType, String.class, String.class, String.class,
+                receiverType, IntentFilter.class, String.class, int.class, int.class)
+                .invoke(activityManager, null, callingPackage, null, "phone-telephony", receiver, filter, null, 0, 0);
+        } catch (NoSuchMethodException e12) {
+            try {
+                // Android 11 (8 params: no receiverId)
+                amClass.getMethod("registerReceiverWithFeature", appThreadType, String.class, String.class,
+                    receiverType, IntentFilter.class, String.class, int.class, int.class)
+                    .invoke(activityManager, null, callingPackage, null, receiver, filter, null, 0, 0);
+            } catch (NoSuchMethodException e11) {
+                // Android 10 fallback (7 params)
+                amClass.getMethod("registerReceiver", appThreadType, String.class,
+                    receiverType, IntentFilter.class, String.class, int.class, int.class)
+                    .invoke(activityManager, null, callingPackage, receiver, filter, null, 0, 0);
+            }
+        }
         return receiver;
     }
     static String dumpService(String serviceName) throws Exception {
