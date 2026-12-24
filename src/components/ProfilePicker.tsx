@@ -258,6 +258,7 @@ export function ProfilePicker({
                 <span className={`dot ${p.active ? (isProfileServiceReady(p) ? 'dot--ok' : 'dot--warn') : ''}`} />
                 <span className="sim-chip__label">{p.label}</span>
                 {p.phoneNumber && <span className="sim-chip__num mono">{p.phoneNumber}</span>}
+                {!p.active && <span className="sim-chip__num">未激活</span>}
               </button>
             );
           })}

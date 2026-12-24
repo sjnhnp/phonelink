@@ -4,8 +4,8 @@ import { Delete, Mic, MicOff, Phone, PhoneCall, PhoneOff, RefreshCw, Volume2, Vo
 import { useClient } from '../lib/client';
 import { useContacts } from '../lib/contacts';
 import { useCellularAudio } from '../lib/audio';
-import { callLabel, type HostCommand, type SwitchProfileResult } from '../lib/types';
-import { ProfilePicker } from '../components/ProfilePicker';
+import { callLabel, type HostCommand, type HostState, type NumberProfile, type SwitchProfileResult } from '../lib/types';
+import { isProfileServiceReady, ProfilePicker } from '../components/ProfilePicker';
 
 const DIAL_KEYS: Array<{ k: string; sub: string }> = [
   { k: '1', sub: '' },
@@ -36,6 +36,7 @@ export function Dialer() {
   const confirmTimer = useRef<number | null>(null);
   const autoAnsweredRef = useRef(false);
   const prevHostIdRef = useRef(activeHostId);
+  const pendingSelectRef = useRef<{ hostId: string; profileId: string } | null>(null);
 
   const online = wsStatus === 'online' && Boolean(activeHost?.connected);
   const call = activeHost?.call ?? { state: 'unknown', number: '', at: null };
@@ -46,11 +47,31 @@ export function Dialer() {
     [profiles, selectedProfileId]
   );
 
+  // Unified one-tap active SIM strip across all lines when multiple hosts exist
+  const unifiedActiveCards = useMemo(() => {
+    if (hosts.length <= 1) return [] as Array<{ host: HostState; profile: NumberProfile }>;
+    const list: Array<{ host: HostState; profile: NumberProfile }> = [];
+    for (const h of hosts) {
+      for (const p of h.profiles ?? []) {
+        if (p.active && !p.hidden) list.push({ host: h, profile: p });
+      }
+    }
+    return list;
+  }, [hosts]);
+  const useUnifiedStrip = hosts.length > 1 && unifiedActiveCards.length > 0;
+
   useEffect(() => {
     const hostChanged = prevHostIdRef.current !== activeHostId;
     prevHostIdRef.current = activeHostId;
     if (!profiles.length) {
       setSelectedProfileId('');
+      return;
+    }
+    const pending = pendingSelectRef.current;
+    if (pending && pending.hostId === activeHostId && profiles.some(p => p.id === pending.profileId)) {
+      pendingSelectRef.current = null;
+      if (selectedProfileId !== pending.profileId) setSelectedProfileId(pending.profileId);
+      if (hostChanged) setFeedback('');
       return;
     }
     if (hostChanged || !selectedProfileId || !profiles.some(p => p.id === selectedProfileId)) {
@@ -151,7 +172,14 @@ export function Dialer() {
           <h1 className="page-header__title">电话</h1>
         </div>
         <div className="page-header__actions">
-          {hosts.length > 1 ? (
+          {useUnifiedStrip ? (
+            activeHost && (
+              <span className={`pill ${online ? 'pill--ok' : 'pill--warn'}`}>
+                <span className={`dot ${online ? 'dot--ok' : 'dot--warn'}`} />
+                {activeHost.name}
+              </span>
+            )
+          ) : hosts.length > 1 ? (
             <div className="chip-strip">
               {hosts.map(h => (
                 <button
@@ -259,19 +287,49 @@ export function Dialer() {
 
       <div className="dialer-wrap">
         <div className="sim-bar">
-          <ProfilePicker
-            key={activeHostId || 'none'}
-            id="dial-profile"
-            profiles={profiles}
-            selectedId={selectedProfileId}
-            onChange={setSelectedProfileId}
-            online={online}
-            switchCapability={activeHost?.switchCapability}
-            onSwitchConfirm={handleSwitchProfile}
-            onSwitchingChange={setSwitchingProfile}
-            actionLabel="拨号"
-            compact
-          />
+          {useUnifiedStrip ? (
+            <div className="chip-strip" role="radiogroup" aria-label="选择拨出线路与号码">
+              {unifiedActiveCards.map(({ host, profile }) => {
+                const isSelected = host.id === activeHostId && profile.id === selectedProfileId;
+                const cardOnline = wsStatus === 'online' && Boolean(host.connected);
+                const ready = cardOnline && isProfileServiceReady(profile);
+                return (
+                  <button
+                    key={`${host.id}:${profile.id}`}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    className={`sim-chip ${isSelected ? 'sim-chip--selected' : ''}`}
+                    onClick={() => {
+                      pendingSelectRef.current = { hostId: host.id, profileId: profile.id };
+                      setActiveHostId(host.id);
+                      setSelectedProfileId(profile.id);
+                      setFeedback('');
+                    }}
+                  >
+                    <span className={`dot ${ready ? 'dot--ok' : 'dot--warn'}`} />
+                    <span className="sim-chip__label">{profile.label}</span>
+                    {profile.phoneNumber && <span className="sim-chip__num mono">{profile.phoneNumber}</span>}
+                    <span className="sim-chip__num" style={{ opacity: 0.65 }}>· {host.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <ProfilePicker
+              key={activeHostId || 'none'}
+              id="dial-profile"
+              profiles={profiles}
+              selectedId={selectedProfileId}
+              onChange={setSelectedProfileId}
+              online={online}
+              switchCapability={activeHost?.switchCapability}
+              onSwitchConfirm={handleSwitchProfile}
+              onSwitchingChange={setSwitchingProfile}
+              actionLabel="拨号"
+              compact
+            />
+          )}
           {activeHost?.error && <p className="muted" style={{ color: 'var(--danger)' }}>{activeHost.error}</p>}
         </div>
 
