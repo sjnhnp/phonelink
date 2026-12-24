@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ThemeMode } from './theme';
+import type { ResolvedTheme } from './theme';
 
 export interface NativeStatus {
   isNative: boolean;
@@ -22,7 +22,7 @@ interface PhoneLinkNativeBridge {
   setKeepAliveEnabled?: (enabled: boolean) => void;
   openSettings?: () => void;
   logout?: () => void;
-  setTheme?: (mode: ThemeMode) => void;
+  setTheme?: (mode: ResolvedTheme) => void;
   isSpeakerphoneOn?: () => boolean;
   setSpeakerphoneOn?: (on: boolean) => boolean;
   setCallAudioActive?: (active: boolean) => void;
@@ -63,7 +63,7 @@ function readInitialNative(): NativeStatus {
   };
 }
 
-export function syncNativeTheme(mode: ThemeMode): void {
+export function syncNativeTheme(mode: ResolvedTheme): void {
   try {
     window.PhoneLinkNative?.setTheme?.(mode);
   } catch {}

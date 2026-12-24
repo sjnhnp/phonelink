@@ -13,6 +13,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Monitor,
   Moon,
   Plus,
   RefreshCw,
@@ -22,7 +23,7 @@ import {
 } from 'lucide-react';
 import { useClient } from '../lib/client';
 import { useCellularAudio } from '../lib/audio';
-import type { ThemeMode } from '../lib/theme';
+import type { ResolvedTheme, ThemeMode } from '../lib/theme';
 import { openNativeSettings, setNativeKeepAlive, triggerNativeLogout, useNativeBridge } from '../lib/native';
 import { copyText } from '../lib/format';
 import {
@@ -71,10 +72,12 @@ function compareVersions(a: string, b: string): number {
 
 export function StatusPage({
   theme,
-  onToggleTheme,
+  resolvedTheme,
+  onChangeTheme,
 }: {
   theme: ThemeMode;
-  onToggleTheme: () => void;
+  resolvedTheme: ResolvedTheme;
+  onChangeTheme: (mode: ThemeMode) => void;
 }) {
   const { hosts, activeHost, activeHostId, setActiveHostId, activeMedia, wsStatus, username, logout, apiFetch, bumpE2eeVersion } = useClient();
   const navigate = useNavigate();
@@ -581,23 +584,39 @@ export function StatusPage({
           </>
         )}
 
-        <div
-          className="settings-row settings-row--clickable"
-          role="button"
-          tabIndex={0}
-          onClick={onToggleTheme}
-          onKeyDown={e => {
-            if (e.key === 'Enter' || e.key === ' ') onToggleTheme();
-          }}
-        >
+        <div className="settings-row" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div className="settings-row__main">
             <span className="settings-row__label">外观主题</span>
-            <span className="settings-row__sub">{theme === 'dark' ? '深色模式' : '浅色模式'}</span>
+            <span className="settings-row__sub">
+              {theme === 'system'
+                ? `跟随系统（当前${resolvedTheme === 'dark' ? '深色' : '浅色'}）`
+                : theme === 'dark'
+                  ? '深色模式'
+                  : '浅色模式'}
+            </span>
           </div>
-          <span className="pill">
-            {theme === 'dark' ? <Moon size={13} /> : <Sun size={13} />}
-            {theme === 'dark' ? '深色' : '浅色'}
-          </span>
+          <div className="chip-strip" role="radiogroup" aria-label="外观主题" style={{ flexShrink: 0 }}>
+            {(
+              [
+                { value: 'system', label: '跟随系统', icon: <Monitor size={13} /> },
+                { value: 'light', label: '浅色', icon: <Sun size={13} /> },
+                { value: 'dark', label: '深色', icon: <Moon size={13} /> },
+              ] as const
+            ).map(opt => (
+              <button
+                key={opt.value}
+                type="button"
+                role="radio"
+                aria-checked={theme === opt.value}
+                className={`sim-chip ${theme === opt.value ? 'sim-chip--selected' : ''}`}
+                style={{ padding: '5px 10px', fontSize: 12.5 }}
+                onClick={() => onChangeTheme(opt.value)}
+              >
+                {opt.icon}
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {native.isNative ? (

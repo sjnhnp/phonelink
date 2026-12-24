@@ -4,7 +4,7 @@ import { History, MessageSquare, Phone, Settings, X } from 'lucide-react';
 import { ClientProvider, useClient } from './lib/client';
 import { useContacts } from './lib/contacts';
 import { CellularAudioProvider, useCellularAudio } from './lib/audio';
-import { applyTheme, getInitialTheme, type ThemeMode } from './lib/theme';
+import { applyTheme, getInitialTheme, resolveTheme, type ResolvedTheme, type ThemeMode } from './lib/theme';
 import { syncNativeTheme } from './lib/native';
 import { Dialer } from './pages/Dialer';
 import { SmsPage } from './pages/SmsPage';
@@ -89,10 +89,23 @@ function Shell() {
   const { getContactName } = useContacts();
   const audio = useCellularAudio();
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(getInitialTheme()));
 
   useEffect(() => {
-    applyTheme(theme);
-    syncNativeTheme(theme);
+    const sync = () => {
+      const resolved = applyTheme(theme);
+      setResolvedTheme(resolved);
+      syncNativeTheme(resolved);
+    };
+    sync();
+    if (theme !== 'system' || typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', sync);
+      return () => mq.removeEventListener('change', sync);
+    }
+    mq.addListener?.(sync);
+    return () => mq.removeListener?.(sync);
   }, [theme]);
 
   if (authState === 'checking') {
@@ -177,7 +190,7 @@ function Shell() {
           <Route path="/" element={<Dialer />} />
           <Route path="/sms" element={<SmsPage />} />
           <Route path="/calls" element={<CallsPage />} />
-          <Route path="/status" element={<StatusPage theme={theme} onToggleTheme={() => setTheme(t => (t === 'dark' ? 'light' : 'dark'))} />} />
+          <Route path="/status" element={<StatusPage theme={theme} resolvedTheme={resolvedTheme} onChangeTheme={setTheme} />} />
         </Routes>
       </main>
 
