@@ -16,6 +16,31 @@ on:
         required: false
         default: false
         type: boolean
+      build_all:
+        description: 'ALL：全部构建并发布（勾选后忽略下方单项开关；推送 tag 默认全部）'
+        required: false
+        default: true
+        type: boolean
+      build_client:
+        description: '客户端：构建主力机 APK (phonelink-client)'
+        required: false
+        default: false
+        type: boolean
+      build_host:
+        description: '托管端：构建备用机 APK (phonelink-host)'
+        required: false
+        default: false
+        type: boolean
+      build_docker:
+        description: '镜像：构建并推送多架构 Docker 镜像（如需内置最新客户端 APK，请同时勾选客户端）'
+        required: false
+        default: false
+        type: boolean
+      include_activate_script:
+        description: '脚本：附带 activate-host.sh 激活脚本'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -27,7 +52,7 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Test, Build APKs, Release & Push Docker
+    name: Test, Build Selected Targets & Release
     runs-on: ubuntu-latest
 
     steps:
@@ -36,9 +61,35 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve release tag
+      - name: Resolve release tag and targets
         id: ver
         run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.build_all }}" != "true" ]]; then
+            DO_CLIENT="${{ inputs.build_client }}"
+            DO_HOST="${{ inputs.build_host }}"
+            DO_DOCKER="${{ inputs.build_docker }}"
+            DO_SCRIPT="${{ inputs.include_activate_script }}"
+          else
+            DO_CLIENT="true"
+            DO_HOST="true"
+            DO_DOCKER="true"
+            DO_SCRIPT="true"
+          fi
+          DO_CLIENT="${DO_CLIENT:-false}"
+          DO_HOST="${DO_HOST:-false}"
+          DO_DOCKER="${DO_DOCKER:-false}"
+          DO_SCRIPT="${DO_SCRIPT:-false}"
+          if [[ "$DO_CLIENT" != "true" && "$DO_HOST" != "true" && "$DO_DOCKER" != "true" && "$DO_SCRIPT" != "true" ]]; then
+            echo "::error::未选择任何构建目标：请勾选 build_all，或至少勾选 client / host / docker / activate-host.sh 中的一项。"
+            exit 1
+          fi
+          DO_ANDROID="false"
+          if [[ "$DO_CLIENT" == "true" || "$DO_HOST" == "true" ]]; then DO_ANDROID="true"; fi
+          DO_NODE="false"
+          if [[ "$DO_CLIENT" == "true" || "$DO_HOST" == "true" || "$DO_DOCKER" == "true" ]]; then DO_NODE="true"; fi
+          HAS_ASSETS="false"
+          if [[ "$DO_CLIENT" == "true" || "$DO_HOST" == "true" || "$DO_SCRIPT" == "true" ]]; then HAS_ASSETS="true"; fi
+
           BASE_VER="$(node -p "require('./package.json').version" | tr -d '[:space:]')"
           BASE_VER="${BASE_VER#v}"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
@@ -71,24 +122,37 @@ jobs:
             IS_PRE="true"
           fi
           echo "Resolved release: tag=${TAG_NAME} app_ver=${APP_VER} app_code=${APP_CODE} prerelease=${IS_PRE}"
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "app_ver=${APP_VER}" >> "$GITHUB_OUTPUT"
-          echo "app_code=${APP_CODE}" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=${IS_PRE}" >> "$GITHUB_OUTPUT"
+          echo "Targets: client=${DO_CLIENT} host=${DO_HOST} docker=${DO_DOCKER} activate_script=${DO_SCRIPT}"
+          {
+            echo "tag_name=${TAG_NAME}"
+            echo "app_ver=${APP_VER}"
+            echo "app_code=${APP_CODE}"
+            echo "is_prerelease=${IS_PRE}"
+            echo "do_client=${DO_CLIENT}"
+            echo "do_host=${DO_HOST}"
+            echo "do_docker=${DO_DOCKER}"
+            echo "do_script=${DO_SCRIPT}"
+            echo "do_android=${DO_ANDROID}"
+            echo "do_node=${DO_NODE}"
+            echo "has_assets=${HAS_ASSETS}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js 22
+        if: steps.ver.outputs.do_node == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Setup JDK 21
+        if: steps.ver.outputs.do_android == 'true'
         uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Install Android SDK Platform 36
+        if: steps.ver.outputs.do_android == 'true'
         run: |
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n1)"
           echo "Using sdkmanager: $SDKMANAGER"
@@ -96,9 +160,11 @@ jobs:
           "$SDKMANAGER" "platforms;android-36" "platform-tools"
 
       - name: Setup Gradle cache
+        if: steps.ver.outputs.do_android == 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Restore fixed Android signing keystore (if configured)
+        if: steps.ver.outputs.do_android == 'true'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -117,48 +183,115 @@ jobs:
           fi
 
       - name: Run server/web tests and production build
+        if: steps.ver.outputs.do_node == 'true'
         run: |
           npm ci
           npm test
           npm run build
 
       - name: Run Java unit tests
+        if: steps.ver.outputs.do_android == 'true'
         run: |
           mkdir -p /tmp/java-tests/audio /tmp/java-tests/oem
-          javac -d /tmp/java-tests/audio bridge/telephony/AudioPolicyRoute.java tests/java/AudioPolicyRouteTest.java
-          java -cp /tmp/java-tests/audio AudioPolicyRouteTest
-          javac -d /tmp/java-tests/oem client/app/src/main/java/app/phonelink/client/OemProfile.java tests/java/OemProfileTest.java
-          java -cp /tmp/java-tests/oem OemProfileTest
+          if [[ "${{ steps.ver.outputs.do_host }}" == "true" ]]; then
+            javac -d /tmp/java-tests/audio bridge/telephony/AudioPolicyRoute.java tests/java/AudioPolicyRouteTest.java
+            java -cp /tmp/java-tests/audio AudioPolicyRouteTest
+          fi
+          if [[ "${{ steps.ver.outputs.do_client }}" == "true" ]]; then
+            javac -d /tmp/java-tests/oem client/app/src/main/java/app/phonelink/client/OemProfile.java tests/java/OemProfileTest.java
+            java -cp /tmp/java-tests/oem OemProfileTest
+          fi
 
-      - name: Build Android Client & Host APKs
+      - name: Build Android Client APK
+        if: steps.ver.outputs.do_client == 'true'
         env:
           PHONELINK_VERSION_NAME: ${{ steps.ver.outputs.app_ver }}
           PHONELINK_VERSION_CODE: ${{ steps.ver.outputs.app_code }}
         run: |
-          chmod +x scripts/build-client.sh scripts/build-host.sh client/gradlew host/gradlew
+          chmod +x scripts/build-client.sh client/gradlew
           ./scripts/build-client.sh
+
+      - name: Build Android Host APK
+        if: steps.ver.outputs.do_host == 'true'
+        env:
+          PHONELINK_VERSION_NAME: ${{ steps.ver.outputs.app_ver }}
+          PHONELINK_VERSION_CODE: ${{ steps.ver.outputs.app_code }}
+        run: |
+          chmod +x scripts/build-host.sh host/gradlew
           ./scripts/build-host.sh
 
-      - name: Package release assets and checksums
+      - name: Package release assets, checksums and notes
         id: pkg
         run: |
           APP_VER="${{ steps.ver.outputs.app_ver }}"
+          TAG_NAME="${{ steps.ver.outputs.tag_name }}"
+          DO_CLIENT="${{ steps.ver.outputs.do_client }}"
+          DO_HOST="${{ steps.ver.outputs.do_host }}"
+          DO_DOCKER="${{ steps.ver.outputs.do_docker }}"
+          DO_SCRIPT="${{ steps.ver.outputs.do_script }}"
+          HAS_ASSETS="${{ steps.ver.outputs.has_assets }}"
+
           mkdir -p release-assets
-          cp client/app/build/outputs/apk/debug/app-debug.apk "release-assets/phonelink-client-v${APP_VER}.apk"
-          cp host/app/build/outputs/apk/debug/app-debug.apk "release-assets/phonelink-host-v${APP_VER}.apk"
-          cp scripts/activate-host.sh "release-assets/activate-host.sh"
+          CHECKSUM_FILES=()
+          UPLOAD_FILES=()
 
-          (
-            cd release-assets
-            sha256sum "phonelink-client-v${APP_VER}.apk" "phonelink-host-v${APP_VER}.apk" activate-host.sh > SHA256SUMS.txt
-          )
+          {
+            echo "## 本次发布产物"
+            echo ""
+            if [[ "$DO_DOCKER" == "true" ]]; then
+              echo "- **Docker 镜像（\`linux/amd64\` + \`linux/arm64\`）**："
+              echo "  \`\`\`bash"
+              echo "  docker pull ghcr.io/${{ github.repository }}:${TAG_NAME}"
+              echo "  \`\`\`"
+              if [[ "$DO_CLIENT" != "true" ]]; then
+                echo "  > 注：本次未勾选客户端 APK 构建，镜像内不包含新构建的客户端安装包。"
+              fi
+            fi
+            if [[ "$DO_CLIENT" == "true" ]]; then
+              cp client/app/build/outputs/apk/debug/app-debug.apk "release-assets/phonelink-client-v${APP_VER}.apk"
+              CHECKSUM_FILES+=("phonelink-client-v${APP_VER}.apk")
+              UPLOAD_FILES+=("release-assets/phonelink-client-v${APP_VER}.apk")
+              echo "- **主力机客户端 APK**：\`phonelink-client-v${APP_VER}.apk\`"
+            fi
+            if [[ "$DO_HOST" == "true" ]]; then
+              cp host/app/build/outputs/apk/debug/app-debug.apk "release-assets/phonelink-host-v${APP_VER}.apk"
+              CHECKSUM_FILES+=("phonelink-host-v${APP_VER}.apk")
+              UPLOAD_FILES+=("release-assets/phonelink-host-v${APP_VER}.apk")
+              echo "- **备用机托管端 APK**：\`phonelink-host-v${APP_VER}.apk\`（\`arm64-v8a\`，Android 11+；更新后通过 USB 执行 \`adb push activate-host.sh /data/local/tmp/activate-host.sh && adb shell sh /data/local/tmp/activate-host.sh\` 重新激活，兼容 PowerShell/cmd/bash）"
+            fi
+            if [[ "$DO_SCRIPT" == "true" ]]; then
+              cp scripts/activate-host.sh "release-assets/activate-host.sh"
+              CHECKSUM_FILES+=("activate-host.sh")
+              UPLOAD_FILES+=("release-assets/activate-host.sh")
+              echo "- **激活脚本**：\`activate-host.sh\`"
+            fi
+            if [[ "$HAS_ASSETS" == "true" ]]; then
+              echo "- **校验文件**：\`SHA256SUMS.txt\`"
+            fi
+            echo ""
+            echo "> 所有产物均在 \`${{ github.repository }}\` 的 GitHub Actions 中构建，不包含任何私有服务器地址或凭据。"
+          } > release-assets/RELEASE_BODY.md
 
-          echo "client_ver=${APP_VER}" >> "$GITHUB_OUTPUT"
-          echo "host_ver=${APP_VER}" >> "$GITHUB_OUTPUT"
+          if [[ "$HAS_ASSETS" == "true" ]]; then
+            (
+              cd release-assets
+              sha256sum "${CHECKSUM_FILES[@]}" > SHA256SUMS.txt
+            )
+            UPLOAD_FILES+=("release-assets/SHA256SUMS.txt")
+          fi
+
+          {
+            echo "files<<EOF"
+            for f in "${UPLOAD_FILES[@]}"; do
+              echo "$f"
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
           ls -lh release-assets
 
       - name: Clean up signing keystore file
-        if: always()
+        if: always() && steps.ver.outputs.do_android == 'true'
         run: rm -f /tmp/phonelink-signing.jks
 
       - name: Create GitHub Release
@@ -169,31 +302,19 @@ jobs:
           draft: false
           prerelease: ${{ steps.ver.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
-          body: |
-            ## 安装包与镜像
-
-            - **Docker 镜像（`linux/amd64` + `linux/arm64`）**：
-              ```bash
-              docker pull ghcr.io/${{ github.repository }}:${{ steps.ver.outputs.tag_name }}
-              ```
-            - **主力机客户端 APK**：`phonelink-client-v${{ steps.pkg.outputs.client_ver }}.apk`
-            - **备用机托管端 APK**：`phonelink-host-v${{ steps.pkg.outputs.host_ver }}.apk`（`arm64-v8a`，Android 11+；更新后通过 USB 执行 `adb push activate-host.sh /data/local/tmp/activate-host.sh && adb shell sh /data/local/tmp/activate-host.sh` 重新激活，兼容 PowerShell/cmd/bash）
-            - **校验文件**：`SHA256SUMS.txt`
-
-            > 所有产物均在 `${{ github.repository }}` 的 GitHub Actions 中构建，不包含任何私有服务器地址或凭据。
-          files: |
-            release-assets/phonelink-client-v*.apk
-            release-assets/phonelink-host-v*.apk
-            release-assets/activate-host.sh
-            release-assets/SHA256SUMS.txt
+          body_path: release-assets/RELEASE_BODY.md
+          files: ${{ steps.pkg.outputs.files }}
 
       - name: Set up QEMU
+        if: steps.ver.outputs.do_docker == 'true'
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
+        if: steps.ver.outputs.do_docker == 'true'
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
+        if: steps.ver.outputs.do_docker == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -201,6 +322,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract Docker metadata
+        if: steps.ver.outputs.do_docker == 'true'
         id: meta
         uses: docker/metadata-action@v5
         with:
@@ -216,6 +338,7 @@ jobs:
             org.opencontainers.image.licenses=MIT
 
       - name: Build and push multi-arch image
+        if: steps.ver.outputs.do_docker == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
