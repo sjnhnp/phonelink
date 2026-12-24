@@ -167,6 +167,11 @@ final class NotificationHelper {
     }
 
     static void showMessageNotification(Context ctx, String title, String body, String path, String hostId) {
+        int iconRes = (path != null && path.startsWith("/sms")) ? R.drawable.ic_message : R.drawable.ic_phone;
+        showMessageNotification(ctx, title, body, path, hostId, iconRes);
+    }
+
+    static void showMessageNotification(Context ctx, String title, String body, String path, String hostId, int iconRes) {
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm == null) return;
         int id = ++nextMsgId;
@@ -181,7 +186,7 @@ final class NotificationHelper {
         );
 
         Notification notification = new Notification.Builder(ctx, CHANNEL_MESSAGE)
-            .setSmallIcon(R.drawable.ic_phone)
+            .setSmallIcon(iconRes)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(new Notification.BigTextStyle().bigText(body))
