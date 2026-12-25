@@ -73,8 +73,8 @@
   - 保留 Android 14 `IOProfile name:incall_music;` 回归测试。
 
 ### 备用机托管端（`host/`）
-- **`host/app/src/main/AndroidManifest.xml` / `HostService.java` / `MainActivity.java`**
-  - 为 Android 11（API 30，`targetSdk 32`）声明 `RECORD_AUDIO` 与 `HostService` `android:foregroundServiceType="microphone"`，在已授录音权限时以 `FOREGROUND_SERVICE_TYPE_MICROPHONE` 启动前台服务，并在 Android 11 界面提供一键录音授权按钮，解决 Android 11 `ServiceUtilities: Request denied by app op: 27` 导致 `AudioRecord` 无法创建的问题。
+- **`host/app/src/main/AndroidManifest.xml` / `HostService.java` / `MainActivity.java` / `HostInstrumentation.java`**
+  - 为 Android 11（API 30，`targetSdk 32`）声明 `RECORD_AUDIO` 与 `HostService` `android:foregroundServiceType="microphone"`，在已授录音权限时以 `FOREGROUND_SERVICE_TYPE_MICROPHONE` 启动前台服务并在界面提供一键授权；同时在 `HostInstrumentation` 中仅于 Android 11 借用 `com.android.shell` 除 `RECORD_AUDIO` 外的全部权限（保留 `CAPTURE_AUDIO_OUTPUT` 等），避免 `ShellDelegate` 将 `OP_RECORD_AUDIO (27)` 重定向到处于 `[cch-s]` 缓存态的 `com.android.shell`（uid 2000）而被 `AudioPolicyService` 拒绝。
 - **`host/app/src/main/java/app/phonelink/host/HostService.java`**
   - 保留 `getClientE2eePublicKey()`、`encryptSmsIfConfigured(JSONObject)`、`ensureHostKeyPair(Context)`。
   - 保留 `events.event()` 中 `evName.equals("sms")` 时的加密（失败则 `return` 拒绝明文上报）。
