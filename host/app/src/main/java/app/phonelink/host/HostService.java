@@ -176,6 +176,7 @@ public final class HostService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int id) {
+        refreshNotification();
         bindBridge();
         return START_STICKY;
     }
@@ -429,6 +430,17 @@ public final class HostService extends Service {
         if (stopped) return;
         Notification notification = buildNotification();
         try {
+            if (
+                Build.VERSION.SDK_INT >= 30 &&
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                try {
+                    startForeground(1, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                    return;
+                } catch (Exception ignored) {
+                    // Fall back to default foreground service type if microphone FGS is rejected.
+                }
+            }
             startForeground(1, notification);
         } catch (Exception e) {
             NotificationManager manager = getSystemService(NotificationManager.class);

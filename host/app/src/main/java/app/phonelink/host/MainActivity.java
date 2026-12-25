@@ -11,18 +11,27 @@ import android.widget.*;
 public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView statuses;
+    private Button recordAudioBtn;
     private Button callLogBtn;
     private EditText origin, hostId, token, e2eePublicKey;
     private final Runnable refresh = new Runnable() {
         public void run() {
             boolean hasCallLog = checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            boolean hasRecordAudio = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            String recordLine = Build.VERSION.SDK_INT < 31
+                ? ("\n\n录音权限（Android 11 必需）：" + (hasRecordAudio ? "已授权" : "未授权（请点下方按钮授权，否则无法接听通话）"))
+                : "";
             statuses.setText(
                 "特权进程：" + HostService.bridgeState
                     + "\n\n服务端：" + HostService.connection
                     + "\n\n媒体：" + HostService.media
+                    + recordLine
                     + "\n\n通话记录权限：" + (hasCallLog ? "已授权（支持备用机拨出取号）" : "未授权（仅影响备用机直接拨出取号）")
                     + "\n\n最近退出原因：\n" + ExitReasonHelper.formatRecentExits(MainActivity.this, 3, true)
             );
+            if (recordAudioBtn != null) {
+                recordAudioBtn.setVisibility(Build.VERSION.SDK_INT < 31 && !hasRecordAudio ? android.view.View.VISIBLE : android.view.View.GONE);
+            }
             if (callLogBtn != null) {
                 callLogBtn.setVisibility(hasCallLog ? android.view.View.GONE : android.view.View.VISIBLE);
             }
@@ -128,6 +137,14 @@ public final class MainActivity extends Activity {
         activation.setTextIsSelectable(true);
         body.addView(activation);
 
+        if (Build.VERSION.SDK_INT < 31) {
+            recordAudioBtn = new Button(this);
+            recordAudioBtn.setText("授权录音权限（Android 11 通话音频必需）");
+            recordAudioBtn.setMinHeight((int) (48 * getResources().getDisplayMetrics().density));
+            recordAudioBtn.setOnClickListener(view -> requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 1002));
+            body.addView(recordAudioBtn);
+        }
+
         callLogBtn = new Button(this);
         callLogBtn.setText("授权通话记录（备用机直接拨出取号）");
         callLogBtn.setMinHeight((int) (48 * getResources().getDisplayMetrics().density));
@@ -156,6 +173,19 @@ public final class MainActivity extends Activity {
         value.setMinHeight((int) (48 * getResources().getDisplayMetrics().density));
         value.setOnClickListener(view -> action.run());
         body.addView(value);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 1002 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            if (HostService.running) {
+                try {
+                    startForegroundService(new Intent(this, HostService.class));
+                } catch (Exception ignored) {}
+            }
+            Toast.makeText(this, "录音权限已授权，通话音频已就绪", Toast.LENGTH_SHORT).show();
+        }
     }
 
     @Override

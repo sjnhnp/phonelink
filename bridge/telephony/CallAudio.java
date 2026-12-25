@@ -28,11 +28,13 @@ final class CallAudio {
     void checkMode() throws IOException {
         if(context.getSystemService(AudioManager.class).getMode()!=AudioManager.MODE_IN_CALL)throw new IOException("Not in cellular call audio mode");
     }
+    static AudioDeviceInfo findTelephonyTx(AudioManager manager) {
+        for(AudioDeviceInfo d:manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS))if(d.getType()==AudioDeviceInfo.TYPE_TELEPHONY)return d;
+        return null;
+    }
     void start() throws Exception {
         AudioManager manager=context.getSystemService(AudioManager.class);
-        AudioDeviceInfo tx=null;
-        for(AudioDeviceInfo d:manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS))if(d.getType()==AudioDeviceInfo.TYPE_TELEPHONY)tx=d;
-        if(tx==null)throw new IOException("No telephony TX route");
+        AudioDeviceInfo tx=findTelephonyTx(manager);
         try {
             // This ROM maps VOICE_DOWNLINK (3) to HAL incall-rec-downlink.
             // Never fall back to MIC or VOICE_CALL (which includes local uplink).
@@ -44,12 +46,18 @@ final class CallAudio {
             preferredTx=tx;
             openedInCall=manager.getMode()==AudioManager.MODE_IN_CALL;
             try { preferMono=AudioPolicyRoute.prefersMonoIncallMusic(ShellPlatform.dumpAudioPolicy()); } catch(Exception ignored) { preferMono=false; }
-            try {
-                track=openTrackBest(tx,preferMono);
-            } catch(Exception openErr) {
-                // DIRECT|INCALL_MUSIC-only ROMs may reject opening a TX track before MODE_IN_CALL
-                // or while HAL is still entering call mode. Keep VOICE_DOWNLINK running and retry in playback().
-                System.err.println("TX initial open deferred: "+openErr);
+            if(tx!=null){
+                try {
+                    track=openTrackBest(tx,preferMono);
+                } catch(Exception openErr) {
+                    // DIRECT|INCALL_MUSIC-only ROMs may reject opening a TX track before MODE_IN_CALL
+                    // or while HAL is still entering call mode. Keep VOICE_DOWNLINK running and retry in playback().
+                    System.err.println("TX initial open deferred: "+openErr);
+                    track=null;
+                    openedInCall=false;
+                }
+            } else {
+                System.err.println("TX device absent before call; deferring TX open until MODE_IN_CALL");
                 track=null;
                 openedInCall=false;
             }
@@ -125,6 +133,17 @@ final class CallAudio {
                     synchronized(this){
                         if(!running)return;
                         releaseTrack(track);track=null;
+                        if(preferredTx==null){
+                            preferredTx=findTelephonyTx(context.getSystemService(AudioManager.class));
+                        }
+                        if(preferredTx==null){
+                            if(System.currentTimeMillis()>profileDeadline){
+                                degradeUplinkOnly();
+                                return;
+                            }
+                            nextOpen=System.currentTimeMillis()+200;
+                            continue;
+                        }
                         try {
                             track=openTrackBest(preferredTx,preferMono);
                             openedInCall=true;txReopens++;

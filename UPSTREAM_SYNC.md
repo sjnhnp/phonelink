@@ -54,7 +54,7 @@
   - 新增 `hasRoutedIncallMusic(dump)`（识别 `incall_music` 无 `TELEPHONY_TX` 路由的 ROM）与 `prefersMonoIncallMusic(dump)`（识别仅声明单声道 `0x0001`/`AUDIO_CHANNEL_OUT_MONO` 的 `incall_music` MixPort）。
 - **`bridge/telephony/CallAudio.java`**
   - 当 ROM 的 `incall_music` 仅支持单声道（如 Xiaomi MIX 2S Android 14）时优先以 `CHANNEL_OUT_MONO` 打开 `AudioTrack`，`openTrackBest` 失败时自动回退另一声道并按 `AudioTrack.getMinBufferSize()` 钳制最小缓冲。
-  - `start()` 中允许延迟创建上行 `AudioTrack`（应对仅 `DIRECT|INCALL_MUSIC` 的 ROM 在进入 `MODE_IN_CALL` 前拒绝创建），进入 `MODE_IN_CALL` 后在 3 秒窗口内重试打开；若仍不可用则 `degradeUplinkOnly()` 仅停上行并始终保留 `VOICE_DOWNLINK` 与通话接听。
+  - `start()` 允许 `TYPE_TELEPHONY` 设备缺席或直通轨预开失败时延迟至 `MODE_IN_CALL` 后 3 秒窗口内重试发现/打开；若仍不可用则 `degradeUplinkOnly()` 仅停上行并始终保留 `VOICE_DOWNLINK` 与通话接听。
   - 若 ROM 根本未将 `incall_music` 路由至 `TELEPHONY_TX`，则允许直接放行已处于 `active && telephony` 的 `voice_tx` 输出。
   - `AudioRecord.Builder.setContext(context)` 仅在 `SDK_INT >= 31` 调用，避免 Android 11（API 30）来电/拨号初始化音频时触发 `NoSuchMethodError` 导致 `:privileged` 进程崩溃。
 - **`bridge/telephony/TelephonyCore.java`**
@@ -73,6 +73,8 @@
   - 保留 Android 14 `IOProfile name:incall_music;` 回归测试。
 
 ### 备用机托管端（`host/`）
+- **`host/app/src/main/AndroidManifest.xml` / `HostService.java` / `MainActivity.java`**
+  - 为 Android 11（API 30，`targetSdk 32`）声明 `RECORD_AUDIO` 与 `HostService` `android:foregroundServiceType="microphone"`，在已授录音权限时以 `FOREGROUND_SERVICE_TYPE_MICROPHONE` 启动前台服务，并在 Android 11 界面提供一键录音授权按钮，解决 Android 11 `ServiceUtilities: Request denied by app op: 27` 导致 `AudioRecord` 无法创建的问题。
 - **`host/app/src/main/java/app/phonelink/host/HostService.java`**
   - 保留 `getClientE2eePublicKey()`、`encryptSmsIfConfigured(JSONObject)`、`ensureHostKeyPair(Context)`。
   - 保留 `events.event()` 中 `evName.equals("sms")` 时的加密（失败则 `return` 拒绝明文上报）。
