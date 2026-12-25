@@ -336,7 +336,7 @@ export function StatusPage({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form || !activeHostId || saving) return;
-    const cleanId = form.id.trim().toLowerCase();
+    const cleanId = form.id.trim();
     if (!cleanId) {
       setFeedback({ tone: 'warn', text: '请填写稳定的配置 ID（例如 voxi / dito2）' });
       return;
@@ -721,7 +721,7 @@ export function StatusPage({
                     )}
                   </div>
                 <span className="settings-row__sub">
-                  信令 {host.call.precise ? '就绪' : '等待'} · WebRTC {host.webrtc?.phase ?? 'disconnected'} ·{' '}
+                  信令 {host.call.precise ? '就绪' : '等待'} · 托管 WebRTC {host.webrtc?.phase ?? 'disconnected'} ·{' '}
                   {host.switchCapability
                     ? host.switchCapability.available
                       ? '切卡就绪'
@@ -948,6 +948,12 @@ export function StatusPage({
                     <div>
                       手机注入：收到 {activeMedia.diagnostics.device.receivedFrames} · 写入 {activeMedia.diagnostics.device.writtenFrames} ·{' '}
                       {activeMedia.diagnostics.device.gate}
+                      {activeMedia.diagnostics.device.output !== undefined &&
+                        ` · output=${activeMedia.diagnostics.device.output}`}
+                      {activeMedia.diagnostics.device.outputFlags !== undefined &&
+                        ` · flags=0x${(activeMedia.diagnostics.device.outputFlags >>> 0).toString(16)}`}
+                      {activeMedia.diagnostics.device.gate === 'missing-incall-music' &&
+                        '（未找到 INCALL_MUSIC 注入通道，已停用上行并保留下行）'}
                     </div>
                   )}
                   {capture && (

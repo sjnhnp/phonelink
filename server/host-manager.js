@@ -1,13 +1,12 @@
 import { createHash } from 'node:crypto';
 import { createStore } from './store.js';
-import { validateRequest, SIDE_EFFECTS, validateHostId, validateProfileId } from './protocol.js';
+import { validateRequest, SIDE_EFFECTS, validateHostId, validateProfileId, ICCID_RE, sameIccid } from './protocol.js';
 import { createHostTransportHub } from './host-transport.js';
 import { validateDeviceAudio } from './diagnostics.js';
 import { validateCall, callAnswered } from './call.js';
 import { isEncryptedBody } from './e2ee.js';
 
 const PHONE_NUMBER_RE = /^\+?[0-9]{3,20}$/;
-const ICCID_RE = /^[0-9]{18,22}$/;
 
 function normalizeSub(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -155,10 +154,10 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
     for (const cfg of configuredMap.values()) {
       let sub = null;
       if (cfg.iccid) {
-        sub = subs.find(s => s.iccid && s.iccid === cfg.iccid) ?? null;
+        sub = subs.find(s => sameIccid(s.iccid, cfg.iccid)) ?? null;
       }
       if (!sub && cfg.lastSubId) {
-        sub = subs.find(s => s.id === cfg.lastSubId && (!cfg.iccid || !s.iccid || s.iccid === cfg.iccid)) ?? null;
+        sub = subs.find(s => s.id === cfg.lastSubId && (!cfg.iccid || !s.iccid || sameIccid(s.iccid, cfg.iccid))) ?? null;
       }
       if (sub) matchedSubIds.add(sub.id);
 
@@ -320,7 +319,7 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       if (!liveSub) {
         throw new Error(`号码「${profile.label}」对应的订阅 subId=${profile.subscriptionId} 已不在活跃列表，禁止回退其他卡`);
       }
-      if (profile.iccid && liveSub.iccid && profile.iccid !== liveSub.iccid) {
+      if (profile.iccid && liveSub.iccid && !sameIccid(profile.iccid, liveSub.iccid)) {
         throw new Error(`号码「${profile.label}」目标 ICCID 与当前活跃卡不一致，已拒绝以防错卡`);
       }
       if (op === 'dial' && !profile.phoneAccountReady) {
@@ -468,7 +467,13 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
           if (call.state === 'idle' || call.state === 'ringing') entry.pcmHistory = [];
           for (const listener of entry.callListeners) listener(call);
         } else if (message.event === 'media_diagnostics') {
+          const prevGate = entry.mediaDiagnostics?.gate;
           entry.mediaDiagnostics = { ...validateDeviceAudio(message.data), at: Date.now() };
+          if (entry.mediaDiagnostics.gate === 'missing-incall-music' && prevGate !== 'missing-incall-music') {
+            console.warn(
+              `[media:${hostId}] device uplink disabled: gate=missing-incall-music output=${entry.mediaDiagnostics.output ?? -1} outputFlags=0x${((entry.mediaDiagnostics.outputFlags ?? 0) >>> 0).toString(16)}`
+            );
+          }
         } else if (message.event === 'media') {
           if (message.data?.error) {
             console.warn(`[host:${hostId}] media error:`, message.data.error);
@@ -510,19 +515,32 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
 
       const watermark = store.getMeta(entry.id, 'smsAfterId');
       const isInitial = watermark === null;
-      let afterId = isInitial ? Math.max(0, status.highestSmsId - 50) : Number(watermark);
+      const startAfterId = isInitial ? Math.max(0, status.highestSmsId - 50) : Number(watermark);
+      let afterId = startAfterId;
+      const seenInThisSync = new Set();
       for (;;) {
         const page = await transport.request(entry.id, 'history', { afterId, limit: 100 });
         for (const row of page.messages) {
+          seenInThisSync.add(row.id);
           storeSms(entry, row, !isInitial);
           afterId = Math.max(afterId, row.id);
         }
         store.setMeta(entry.id, 'smsAfterId', afterId);
         if (!page.nextId) break;
       }
-      if (isInitial && status.highestSmsId > afterId) {
-        store.setMeta(entry.id, 'smsAfterId', status.highestSmsId);
+      // Always pull the latest descending page when incremental scan started above 0 so that
+      // reused/smaller _id rows after deletions or newly unhidden OTP SMS are synced reliably.
+      if (startAfterId > 0) {
+        const latestPage = await transport.request(entry.id, 'history', { limit: 50 });
+        const latestRows = Array.isArray(latestPage?.messages) ? [...latestPage.messages].reverse() : [];
+        for (const row of latestRows) {
+          if (seenInThisSync.has(row.id)) continue;
+          storeSms(entry, row, !isInitial);
+        }
       }
+      // Track current highestSmsId accurately even when deletions shrink mmssms.db MAX(_id)
+      const nextWatermark = status.highestSmsId < afterId ? status.highestSmsId : Math.max(afterId, status.highestSmsId);
+      store.setMeta(entry.id, 'smsAfterId', nextWatermark);
       if (entry.state.call.at && entry.state.call.at > status.call.at) {
         status.call = entry.state.call;
       }
@@ -616,7 +634,7 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       }
       const iccid = raw.iccid === undefined || raw.iccid === null ? '' : String(raw.iccid).trim();
       if (iccid && !ICCID_RE.test(iccid)) {
-        throw new Error('ICCID 需为 18–22 位数字');
+        throw new Error('ICCID 需为 18–22 位数字或十六进制字符');
       }
       let slot = null;
       if (raw.slot !== undefined && raw.slot !== null && raw.slot !== '') {
@@ -731,7 +749,7 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
               if (transport.available(entry.id)) {
                 await refreshHost(entry, { force: true });
                 const check = buildProfiles(entry).find(p => p.id === profileId) ?? null;
-                if (check && check.active && check.iccid === target.iccid && check.slot === targetSlot) {
+                if (check && check.active && sameIccid(check.iccid, target.iccid) && check.slot === targetSlot) {
                   result = { matched: true, detail: '切卡期间网络短暂重连，重连后已核实目标 ICCID 激活' };
                   break;
                 }
@@ -755,7 +773,7 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
             p.active &&
             Number.isInteger(p.subscriptionId) &&
             p.subscriptionId > 0 &&
-            p.iccid === target.iccid &&
+            sameIccid(p.iccid, target.iccid) &&
             p.slot === targetSlot
           );
 
@@ -799,7 +817,7 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
     },
 
     getSms(hostId, smsId) {
-      getEntry(hostId);
+      requireHost(hostId);
       return store.getSmsById(hostId, smsId);
     },
     listSms(hostId, query) {
@@ -874,7 +892,8 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       if (!SIDE_EFFECTS.has(op)) {
         const data = await transport.request(entry.id, op, args);
         if (op === 'history' && Array.isArray(data?.messages)) {
-          for (const row of data.messages) storeSms(entry, row, false);
+          const ordered = args.afterId === undefined ? [...data.messages].reverse() : data.messages;
+          for (const row of ordered) storeSms(entry, row, false);
         }
         return data;
       }

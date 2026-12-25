@@ -4,7 +4,7 @@
 
 ## 1. 基线信息
 
-- **上游基线提交**：`722d402`（`chore: 更新 package.json 项目简介以涵盖 Android 保活客户端与远程 eSIM 切换`）
+- **上游基线提交**：`985c20a`（`docs: 在 AGENTS.md 沉淀十六进制 ICCID、音频下行降级、短信单调主键双源去重与发版约束`）
 - **Fork 专属提交起点**：`5755e5b`（`feat: add end-to-end encryption (E2EE) for SMS bodies`）
 - **核心原则**：
   - E2EE 仅在 `host/`、`client/`、`server/`、`src/` 层实现（`bridge/telephony/` 中仅保留 Xiaomi Android 14 `AudioPolicyRoute` `IOProfile name:` 兼容与 `CallAudio` `CHANNEL_OUT_MONO` 自动回退两处最小修复）。
@@ -52,14 +52,17 @@
   - 新增 `hasRoutedIncallMusic(dump)`：识别 `incall_music` 无 `TELEPHONY_TX` 路由的 ROM（如 `<route sink="Telephony Tx" sources="voice_tx"/>`）。
 - **`bridge/telephony/CallAudio.java`**
   - 有 `incall_music -> TELEPHONY_TX` 路由时维持严格校验（并在立体声落空时自动回退 `CHANNEL_OUT_MONO`）；若 ROM 根本未将 `incall_music` 路由至 `TELEPHONY_TX`，则允许直接放行已处于 `active && telephony` 的 `voice_tx` 输出。
+  - 若有 `incall_music` 路由但双声道与单声道均在 3 秒内未验证成功，保留上游 `degradeUplinkOnly()` 降级为仅保留下行音频，避免整通电话断流。
 - **`scripts/activate-host.sh` / `host/app/src/main/java/app/phonelink/host/Activation.java`**
   - 保留上游移除 `pm grant app.phonelink.host android.permission.POST_NOTIFICATIONS` 的修复（避免 MIUI/HyperOS 权限云同步回滚强杀进程）。
   - 按 `ro.build.version.sdk` 动态使用 `if/else`（默认回退 `0`，Android 12+ 启动 `PrivilegeAnchor` 并带 `--no-restart`，Android 11 直接省略 `--no-restart` 避免 `Error: Unknown option: --no-restart`）；激活命令统一推荐跨平台 `adb push activate-host.sh /data/local/tmp/activate-host.sh && adb shell sh /data/local/tmp/activate-host.sh`（避免 Windows PowerShell `$(cat ...)` 将脚本拼成 `#` 注释行）。
 - **`bridge/telephony/ShellPlatform.java` / `CallState.java` / `TelephonyCore.java`**
   - 通过 `ACTION_PHONE_STATE_CHANGED`（`EXTRA_INCOMING_NUMBER`）与 `telephony.registry` Binder dump（`mCallIncomingNumber`）实时获取响铃号码，过滤 `-1`/`-2`/`-3`/`unknown` 占位值，通话结束后清理旧号码并在空号时从 `content://call_log/calls` 延迟回填真实号码。
-  - 兼容 Android 11（API 30）：移除 `AttributionSource` 硬类型依赖、`queryProvider()` 兼容旧版 `query(String, String, ...)` 签名、`receive()` 兼容 8 参数 `registerReceiverWithFeature`（及 7 参数 `registerReceiver`）、精确通话监听回退 `ITelephonyRegistry.listenForSubscriber` + `PhoneStateListener` 掩码、短信发送回退 `SmsManager.getSmsManagerForSubscriptionId(subId)`。
+  - 兼容 Android 11（API 30）：移除 `AttributionSource` 硬类型依赖、`queryProvider()` 兼容旧版 `query(String, String, ...)` 签名、`receive()` 兼容 9/8/7 参数 `registerReceiverWithFeature`/`registerReceiver`（Android 13+ 携带 `Context.RECEIVER_EXPORTED`）、精确通话监听回退 `ITelephonyRegistry.listenForSubscriber` + `PhoneStateListener` 掩码、短信发送回退 `SmsManager.getSmsManagerForSubscriptionId(subId)`。
+  - 保留上游 `seedSmsState()`、`ACTION_OPPO_SPEECH_SMS_RECEIVED` 与广播 PDU 直采去重逻辑。
 - **`server/store.js`**
   - `observeCall()` 在 `idle` 结束分支及结束 30 秒内的延迟 `idle` 回填中补齐空的 `calls.number`。
+  - `upsertSms()` 在上游单调主键与双源去重基础上兼容 `PLE2EE1:` 非确定性密文（`provider` 精确匹配按 `device_sms_id + date + type + norm_number` 去重，`broadcast`/`provider` 跨源合并在 15 秒窗口内按同为密文+归一化号码+兼容订阅合并）。
 - **`tests/java/AudioPolicyRouteTest.java`**
   - 保留 Android 14 `IOProfile name:incall_music;` 回归测试。
 
@@ -82,10 +85,13 @@
   - 保留 `NativeBridge` 中的 `getE2eePrivateKey()` 与 `setE2eePrivateKey(String)`。
 - **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java`**
   - 处理 `alert` 且 `kind === "sms"` 时，实时读取 `ClientConfig.load(this).e2eePrivateKey`，调用 `E2eeCrypto.decryptForNotification(privKey, body)` 后再通知。
-- **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java`**
+- **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java` / `AudioRouteHelper.java`**
   - 在 `ringing` 阶段收到后续非空来电号码时，刷新通知与 `IncomingCallActivity` 显示（避免来电页面停留在「未知号码」）。
   - 后台来电按锁屏/息屏状态确定性分流（锁屏/息屏走 `FullScreenIntent` + `IncomingCallActivity`，亮屏解锁仅弹高优先级横幅通知带「接听/挂断」），并由 `KeepAliveService` 作为唯一铃声/震动源（`phonelink_incoming_call_v3` 静默通道，避免双响）。
+  - `stopRingtoneAndVibration()` 仅调用 `abandonRingtoneFocus()` 与 `ensureNormalIfIdle()`，`routeForRingtone()` 在 `callAudioActive` 时直接返回，防止异步停铃声把刚进入 `MODE_IN_COMMUNICATION` 的通话重置回 `MODE_NORMAL`（导致上行静音 `-70 dBFS`）。
   - 使用 `ContactsHelper`（`READ_CONTACTS`）在主力机本地将号码映射为系统通讯录姓名（如「小明」），绝不上传服务器。
+- **`client/app/src/main/res/drawable/ic_message.xml` / `NotificationHelper.java`**
+  - 新短信通知（`path` 以 `/sms` 开头）使用白色单色气泡图标 `ic_message`，来电/保活/上下线保持 `ic_phone`。
 - **`client/app/src/main/java/app/phonelink/client/ContactsHelper.java` / `src/lib/contacts.ts`**
   - 仅在主力机本地读取通讯录姓名并匹配来电画面、通知、通话记录与短信会话标题。
 - **`client/app/build.gradle`**
@@ -99,6 +105,9 @@
   - 保留 `decryptedMap` 异步解密、`resolveDisplayBody()`（验证码提取、正文预览、复制均基于解密结果；未解密时显示提示且不提取验证码）。
   - 保留 `appliedQ` 搜索与 `onSmsEvent` 实时消息对密文的客户端过滤放行。
   - 保留 `sendSmsMessage()` 在 `activeHost.e2eePublicKey` 有效时先调用 `encryptWithPublicKey()` 再下发。
+- **`src/pages/Dialer.tsx` / `src/components/ProfilePicker.tsx`**：多设备且存在已激活卡时合并为一排一键切卡胶囊条（同时切换 `hostId` 与 `profileId`，避免历史未激活卡混淆）；单设备与短信页未激活胶囊显式标注「未激活」。
+- **`src/lib/theme.ts` / `src/App.tsx`**：支持「跟随系统 / 浅色 / 深色」三模式并实时同步 `prefers-color-scheme` 与原生状态栏。
+- **`Dockerfile`**：在 `build` 阶段 `mkdir -p /app/client/app/build/outputs/apk/debug` 并 `--from=build` 复制，确保单独勾选 `build_docker`（不预编客户端 APK）也能构建镜像。
 - **`src/pages/StatusPage.tsx`**：保留「端到端加密 (E2EE)」设置区块（生成/重新生成、复制公钥、导入/复制/清除私钥、指纹与接收/发送状态展示）。
 
 ---
@@ -141,7 +150,7 @@ npm run build
 
 ### 发版流程（GitHub Actions）
 
-本仓库 `.github/workflows/release.yml` 已配置单 Job 一键构建与发布（不残留临时 Artifact 附件），**Docker 镜像、客户端 APK、托管端 APK 与服务端 `/api/client/apk/info` 统一使用同一个版本号**，支持：
+本仓库 `.github/workflows/release.yml` 已配置单 Job 一键构建与发布（不残留临时 Artifact 附件），**Docker 镜像、客户端 APK、托管端 APK 与服务端 `/api/client/apk/info` 统一使用同一个版本号**，支持 `workflow_dispatch` 手动勾选构建目标（`build_all` / `build_client` / `build_host` / `build_docker` / `include_activate_script`），并支持：
 - 推送 `v*` 标签，或
 - 在 GitHub 网页进入 **Actions → Release → Run workflow**，**`tag` 留空会自动读取 `package.json` 基线与最新 Git tag，递增 patch 版本号**（首次发布为 `v3.0.0`，后续为 `v3.0.1`、`v3.0.2`；同步通过 `PHONELINK_VERSION_NAME` / `PHONELINK_VERSION_CODE` 注入双端 APK，并通过 `APP_VERSION` build-arg 注入 Docker 镜像 `PHONELINK_VERSION`）。
 

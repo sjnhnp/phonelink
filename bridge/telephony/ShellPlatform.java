@@ -477,11 +477,12 @@ final class ShellPlatform {
             (proxy, method, args) -> method.getName().equals("asBinder") ? binder : null);
         Class<?> appThreadType = Class.forName("android.app.IApplicationThread");
         Class<?> amClass = activityManager.getClass();
+        int flags = Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_EXPORTED : 0;
         try {
-            // Android 12+ (9 params: includes receiverId)
+            // Android 12+ (9 params: includes receiverId; Android 13+ requires RECEIVER_EXPORTED for system broadcasts)
             amClass.getMethod("registerReceiverWithFeature", appThreadType, String.class, String.class, String.class,
                 receiverType, IntentFilter.class, String.class, int.class, int.class)
-                .invoke(activityManager, null, callingPackage, null, "phone-telephony", receiver, filter, null, 0, 0);
+                .invoke(activityManager, null, callingPackage, null, "phone-telephony", receiver, filter, null, 0, flags);
         } catch (NoSuchMethodException e12) {
             try {
                 // Android 11 (8 params: no receiverId)
