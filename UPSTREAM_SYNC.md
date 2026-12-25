@@ -33,6 +33,8 @@
 合并上游时，若以下文件发生冲突，**在保留上游新功能/修复的前提下，必须同时保留下列 E2EE 逻辑**：
 
 ### 服务端（`server/`）
+- **`server/index.js`**
+  - `GET /api/client/apk` 使用 `createReadStream` 流式返回 APK，避免大文件 `readFileSync` 阻塞 Node 事件循环和 WebRTC 实时音频泵。
 - **`server/protocol.js`**
   - 引入 `isEncryptedBody` / `isValidEnvelope`。
   - `raw.op === 'send'`：当 `isEncryptedBody(args.body)` 为真时，改用 `isValidEnvelope(args.body)` 校验（允许最长 `16384` 字符）；明文分支继续保留上游原有校验规则。
@@ -49,11 +51,14 @@
 ### 桥接音频与来电号码兼容（`bridge/telephony/`）
 - **`bridge/telephony/AudioPolicyRoute.java`**
   - 兼容 Android 14 / Xiaomi ROM 在 `I/O handle:` 与 `0x... (...)` 之间附加 `IOProfile name:...;` 等字段的输出头格式。
-  - 新增 `hasRoutedIncallMusic(dump)`：识别 `incall_music` 无 `TELEPHONY_TX` 路由的 ROM（如 `<route sink="Telephony Tx" sources="voice_tx"/>`）。
+  - 新增 `hasRoutedIncallMusic(dump)`（识别 `incall_music` 无 `TELEPHONY_TX` 路由的 ROM）与 `prefersMonoIncallMusic(dump)`（识别仅声明单声道 `0x0001`/`AUDIO_CHANNEL_OUT_MONO` 的 `incall_music` MixPort）。
 - **`bridge/telephony/CallAudio.java`**
-  - 有 `incall_music -> TELEPHONY_TX` 路由时维持严格校验（并在立体声落空时自动回退 `CHANNEL_OUT_MONO`）；若 ROM 根本未将 `incall_music` 路由至 `TELEPHONY_TX`，则允许直接放行已处于 `active && telephony` 的 `voice_tx` 输出。
-  - 若有 `incall_music` 路由但双声道与单声道均在 3 秒内未验证成功，保留上游 `degradeUplinkOnly()` 降级为仅保留下行音频，避免整通电话断流。
+  - 当 ROM 的 `incall_music` 仅支持单声道（如 Xiaomi MIX 2S Android 14）时优先以 `CHANNEL_OUT_MONO` 打开 `AudioTrack`，`openTrackBest` 失败时自动回退另一声道并按 `AudioTrack.getMinBufferSize()` 钳制最小缓冲。
+  - `start()` 中允许延迟创建上行 `AudioTrack`（应对仅 `DIRECT|INCALL_MUSIC` 的 ROM 在进入 `MODE_IN_CALL` 前拒绝创建），进入 `MODE_IN_CALL` 后在 3 秒窗口内重试打开；若仍不可用则 `degradeUplinkOnly()` 仅停上行并始终保留 `VOICE_DOWNLINK` 与通话接听。
+  - 若 ROM 根本未将 `incall_music` 路由至 `TELEPHONY_TX`，则允许直接放行已处于 `active && telephony` 的 `voice_tx` 输出。
   - `AudioRecord.Builder.setContext(context)` 仅在 `SDK_INT >= 31` 调用，避免 Android 11（API 30）来电/拨号初始化音频时触发 `NoSuchMethodError` 导致 `:privileged` 进程崩溃。
+- **`bridge/telephony/TelephonyCore.java`**
+  - `prepareAudio()` 捕获 `Throwable` 防止底层 ROM `Error` 导致 `:privileged` 整个进程退出。
 - **`scripts/activate-host.sh` / `host/app/src/main/java/app/phonelink/host/Activation.java`**
   - 保留上游移除 `pm grant app.phonelink.host android.permission.POST_NOTIFICATIONS` 的修复（避免 MIUI/HyperOS 权限云同步回滚强杀进程）。
   - 按 `ro.build.version.sdk` 动态使用 `if/else`（默认回退 `0`，Android 12+ 启动 `PrivilegeAnchor` 并带 `--no-restart`，Android 11 直接省略 `--no-restart` 避免 `Error: Unknown option: --no-restart`）；激活命令统一推荐跨平台 `adb push activate-host.sh /data/local/tmp/activate-host.sh && adb shell sh /data/local/tmp/activate-host.sh`（避免 Windows PowerShell `$(cat ...)` 将脚本拼成 `#` 注释行）。
@@ -107,6 +112,10 @@
   - 保留 `decryptedMap` 异步解密、`resolveDisplayBody()`（验证码提取、正文预览、复制均基于解密结果；未解密时显示提示且不提取验证码）。
   - 保留 `appliedQ` 搜索与 `onSmsEvent` 实时消息对密文的客户端过滤放行。
   - 保留 `sendSmsMessage()` 在 `activeHost.e2eePublicKey` 有效时先调用 `encryptWithPublicKey()` 再下发。
+- **`src/lib/e2ee.ts`**
+  - 缓存已导入的 PKCS#8 `CryptoKey`（私钥变更/清除时失效）并对 `decryptCache` 设上限（2000 条 FIFO 淘汰），避免列表渲染重复导入密钥与长驻页面内存无限增长。
+- **`src/pages/CallsPage.tsx`**
+  - 通话结束回到 `idle` 或收到延迟 CallLog 号码回填时自动刷新通话记录列表。
 - **`src/pages/Dialer.tsx` / `src/components/ProfilePicker.tsx`**：多设备且存在已激活卡时合并为一排一键切卡胶囊条（同时切换 `hostId` 与 `profileId`，避免历史未激活卡混淆）；单设备与短信页未激活胶囊显式标注「未激活」。
 - **`src/lib/theme.ts` / `src/App.tsx`**：支持「跟随系统 / 浅色 / 深色」三模式并实时同步 `prefers-color-scheme` 与原生状态栏。
 - **`Dockerfile`**：在 `build` 阶段 `mkdir -p /app/client/app/build/outputs/apk/debug` 并 `--from=build` 复制，确保单独勾选 `build_docker`（不预编客户端 APK）也能构建镜像。
@@ -148,7 +157,7 @@ npm test
 npm run build
 ```
 
-> 注：在 Windows 本机运行 `npm test` 时，上游既有测试 `tests/auth-config.test.js` 的并发加载子进程用例存在 `file://` URL 兼容性问题，可在 Linux / GitHub Actions 中验证完整套件；`tests/e2ee.test.js` 在全平台均应通过。
+> 注：`tests/auth-config.test.js` 已使用 `pathToFileURL()` 兼容 Windows ESM 导入，`npm test` 在 Windows 与 Linux 下均应全部通过。
 
 ### 发版流程（GitHub Actions）
 

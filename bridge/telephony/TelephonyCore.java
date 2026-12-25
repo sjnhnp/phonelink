@@ -232,7 +232,7 @@ public final class TelephonyCore {
             final long liveSeq = callNumberSeq;
             worker.execute(() -> {
                 if (!call.optString("state").equals("idle")) {
-                    try { prepareAudio(); } catch (Exception error) { emit("media", json("active", false, "error", error(error))); }
+                    try { prepareAudio(); } catch (Throwable error) { emit("media", json("active", false, "error", error(error))); }
                 }
             });
             if (signals.number == null || signals.number.isEmpty()) {

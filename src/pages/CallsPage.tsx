@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Filter, MessageSquare, Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, RefreshCw, X } from 'lucide-react';
 import { useClient } from '../lib/client';
@@ -88,6 +88,19 @@ export function CallsPage() {
   useEffect(() => {
     void load(0);
   }, [load]);
+
+  const callState = activeHost?.call.state ?? 'idle';
+  const callAt = activeHost?.call.at ?? 0;
+  const prevCallRef = useRef<{ hostId: string; state: string; at: number } | null>(null);
+
+  useEffect(() => {
+    const prev = prevCallRef.current;
+    prevCallRef.current = { hostId: activeHostId, state: callState, at: callAt };
+    if (!prev || prev.hostId !== activeHostId) return;
+    if (callState === 'idle' && (prev.state !== 'idle' || (callAt > 0 && callAt !== prev.at))) {
+      void load(0);
+    }
+  }, [activeHostId, callState, callAt, load]);
 
   return (
     <>

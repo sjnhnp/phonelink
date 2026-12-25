@@ -77,6 +77,36 @@ final class AudioPolicyRoute {
         return !dump.contains("AUDIO_OUTPUT_FLAG_INCALL_MUSIC");
     }
 
+    /** Check whether a routed INCALL_MUSIC MixPort only supports MONO (0x0001) and not STEREO (0x0003). */
+    static boolean prefersMonoIncallMusic(String dump) {
+        if (dump == null || dump.isEmpty()) return false;
+        Matcher mixModern = Pattern.compile("(?m)^\\s*\\d+\\. \"[^\"]+\"; 0x[0-9a-fA-F]+ \\(([^)]*)\\)").matcher(dump);
+        while (mixModern.find()) {
+            String flagNames = mixModern.group(1);
+            if (!flagNames.contains("AUDIO_OUTPUT_FLAG_INCALL_MUSIC")) continue;
+            int start = mixModern.end();
+            Matcher boundary = Pattern.compile("(?m)^\\s*\\d+\\. \"[^\"]+\"; 0x|^\\s*- Input MixPorts").matcher(dump);
+            boundary.region(start, dump.length());
+            String block = dump.substring(start, boundary.find() ? boundary.start() : dump.length());
+            if (!block.contains("AUDIO_DEVICE_OUT_TELEPHONY_TX")) continue;
+            boolean hasMono = block.contains("0x0001") || block.contains("AUDIO_CHANNEL_OUT_MONO");
+            boolean hasStereo = block.contains("0x0003") || block.contains("AUDIO_CHANNEL_OUT_STEREO");
+            if (hasMono && !hasStereo) return true;
+        }
+        Matcher mixLegacy = Pattern.compile("(?m)^\\s*output \\d+:").matcher(dump);
+        while (mixLegacy.find()) {
+            int start = mixLegacy.end();
+            Matcher boundary = Pattern.compile("(?m)^\\s*output \\d+:|^\\s*- inputs:").matcher(dump);
+            boundary.region(start, dump.length());
+            String block = dump.substring(start, boundary.find() ? boundary.start() : dump.length());
+            if (!block.contains("AUDIO_OUTPUT_FLAG_INCALL_MUSIC") || !block.contains("AUDIO_DEVICE_OUT_TELEPHONY_TX")) continue;
+            boolean hasMono = block.contains("0x0001") || block.contains("AUDIO_CHANNEL_OUT_MONO");
+            boolean hasStereo = block.contains("0x0003") || block.contains("AUDIO_CHANNEL_OUT_STEREO");
+            if (hasMono && !hasStereo) return true;
+        }
+        return false;
+    }
+
     static AudioPolicyRoute find(String dump, int session) {
         if (dump == null || dump.isEmpty()) return new AudioPolicyRoute(-1, 0, false, false, false);
         AudioPolicyRoute v12 = findLegacy(dump, session);

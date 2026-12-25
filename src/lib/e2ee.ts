@@ -13,8 +13,25 @@ const P256_SPKI_PREFIX = new Uint8Array([
   0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
 ]);
 
-// Cache decrypted plaintexts in memory to avoid repeating ECDH per render
+// Cache decrypted plaintexts in memory to avoid repeating ECDH per render (bounded FIFO)
+const DECRYPT_CACHE_MAX = 2000;
 const decryptCache = new Map<string, string>();
+let cachedPrivKeyB64 = '';
+let cachedPrivKeyPromise: Promise<CryptoKey> | null = null;
+
+function putDecryptCache(envelope: string, plain: string): void {
+  if (decryptCache.has(envelope)) return;
+  if (decryptCache.size >= DECRYPT_CACHE_MAX) {
+    const oldest = decryptCache.keys().next().value;
+    if (oldest !== undefined) decryptCache.delete(oldest);
+  }
+  decryptCache.set(envelope, plain);
+}
+
+function resetPrivateKeyCache(): void {
+  cachedPrivKeyB64 = '';
+  cachedPrivKeyPromise = null;
+}
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -78,8 +95,20 @@ async function importRawPublicKey(publicKeyB64: string): Promise<CryptoKey> {
 }
 
 async function importPkcs8PrivateKey(privateKeyB64: string): Promise<CryptoKey> {
-  const der = fromBase64Url(privateKeyB64.trim());
-  return window.crypto.subtle.importKey('pkcs8', toArrayBuffer(der), { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const trimmed = privateKeyB64.trim();
+  if (cachedPrivKeyPromise && cachedPrivKeyB64 === trimmed) {
+    return cachedPrivKeyPromise;
+  }
+  const der = fromBase64Url(trimmed);
+  const promise = window.crypto.subtle
+    .importKey('pkcs8', toArrayBuffer(der), { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])
+    .catch(err => {
+      if (cachedPrivKeyB64 === trimmed) resetPrivateKeyCache();
+      throw err;
+    });
+  cachedPrivKeyB64 = trimmed;
+  cachedPrivKeyPromise = promise;
+  return promise;
 }
 
 async function deriveAesKey(privateKey: CryptoKey, peerPublicKey: CryptoKey): Promise<CryptoKey> {
@@ -206,6 +235,7 @@ export function saveStoredE2eeKeys(keys: StoredE2eeKeys): void {
     else localStorage.removeItem(PUB_STORAGE_KEY);
   } catch {}
   decryptCache.clear();
+  resetPrivateKeyCache();
   setNativeE2eePrivateKey(priv);
 }
 
@@ -215,6 +245,7 @@ export function clearStoredE2eeKeys(): void {
     localStorage.removeItem(PUB_STORAGE_KEY);
   } catch {}
   decryptCache.clear();
+  resetPrivateKeyCache();
   setNativeE2eePrivateKey('');
 }
 
@@ -239,7 +270,7 @@ export async function tryDecryptBody(body: string, privateKeyB64: string): Promi
   if (!privateKeyB64) return { ok: false, text: '端到端加密短信（请在「设置」导入私钥后解密）' };
   try {
     const plain = await decryptWithPrivateKey(privateKeyB64, body);
-    decryptCache.set(body, plain);
+    putDecryptCache(body, plain);
     return { ok: true, text: plain };
   } catch {
     return { ok: false, text: '端到端加密短信（当前私钥无法解密）' };

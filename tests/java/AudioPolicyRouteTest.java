@@ -126,6 +126,24 @@ public class AudioPolicyRouteTest {
             throw new AssertionError("Android 14 multi-field header route failed: out=" + r14Multi.output);
         }
 
-        System.out.println("AudioPolicyRouteTest PASSED (Android 11/12/13/14 + orphaned incall_music + Xperia SOG09)");
+        // MIX 2S Android 14 routed mono-only incall_music MixPort
+        String mix2sMonoRouted = ""
+            + "   - Output MixPorts (11):\n"
+            + "      11. \"incall_music\"; 0x10001 (AUDIO_OUTPUT_FLAG_DIRECT|AUDIO_OUTPUT_FLAG_INCALL_MUSIC)\n"
+            + "        - Profiles (1):\n"
+            + "           1. \"\"; AUDIO_FORMAT_PCM_16_BIT (0x1)\n"
+            + "              sampling rates: 8000, 16000, 48000\n"
+            + "              channel masks: 0x0001\n"
+            + "        - Supported devices (1):\n"
+            + "         1. Port ID: 11; \"Telephony Tx\"; {AUDIO_DEVICE_OUT_TELEPHONY_TX, @:}\n"
+            + "   - Input MixPorts (6):\n";
+        if (!AudioPolicyRoute.hasRoutedIncallMusic(mix2sMonoRouted) || !AudioPolicyRoute.prefersMonoIncallMusic(mix2sMonoRouted)) {
+            throw new AssertionError("Expected MIX 2S routed mono-only incall_music to prefer mono");
+        }
+        if (AudioPolicyRoute.prefersMonoIncallMusic(android14Orphaned)) {
+            throw new AssertionError("Orphaned incall_music must not report prefersMonoIncallMusic");
+        }
+
+        System.out.println("AudioPolicyRouteTest PASSED (Android 11/12/13/14 + orphaned/mono incall_music + Xperia SOG09)");
     }
 }

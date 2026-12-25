@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import bcrypt from 'bcryptjs';
 import WebSocket from 'ws';
@@ -155,7 +156,7 @@ test('concurrent first load upgrades plaintext only once and returns identical h
   const dir = mkdtempSync(join(tmpdir(), 'phonelink-conc-'));
   try {
     writeFileSync(join(dir, 'config.yaml'), makeYaml(JSON.stringify('concurrent-pass-42')));
-    const configJs = resolve('server/config.js');
+    const configJsUrl = pathToFileURL(resolve('server/config.js')).href;
     const runChild = () =>
       new Promise((resolveChild, rejectChild) => {
         const child = spawn(
@@ -163,7 +164,7 @@ test('concurrent first load upgrades plaintext only once and returns identical h
           [
             '--input-type=module',
             '-e',
-            `import { loadConfig } from ${JSON.stringify(configJs)}; const c = loadConfig('config.yaml', ${JSON.stringify(dir)}, { bcryptCost: 6 }); console.log(c.admin.passwordHash);`,
+            `import { loadConfig } from ${JSON.stringify(configJsUrl)}; const c = loadConfig('config.yaml', ${JSON.stringify(dir)}, { bcryptCost: 6 }); console.log(c.admin.passwordHash);`,
           ],
           { stdio: ['ignore', 'pipe', 'pipe'] }
         );

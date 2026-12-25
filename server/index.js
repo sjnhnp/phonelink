@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { createReadStream, readFileSync, existsSync, statSync } from 'node:fs';
 import { extname, join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -241,14 +241,24 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
             sendJson(res, 404, { ok: false, error: '客户端 APK 尚未构建，请在服务端运行 ./scripts/build-client.sh' });
             return;
           }
-          const buf = readFileSync(apk.filePath);
           res.writeHead(200, {
             'Content-Type': 'application/vnd.android.package-archive',
-            'Content-Length': String(buf.length),
+            'Content-Length': String(apk.size),
             'Content-Disposition': `attachment; filename="${apk.filename}"`,
             'Cache-Control': 'no-store',
           });
-          res.end(buf);
+          const stream = createReadStream(apk.filePath);
+          stream.on('error', err => {
+            if (!res.headersSent) {
+              sendJson(res, 500, { ok: false, error: err?.message || '读取客户端 APK 失败' });
+            } else {
+              res.destroy(err);
+            }
+          });
+          res.on('close', () => {
+            if (!stream.destroyed) stream.destroy();
+          });
+          stream.pipe(res);
           return;
         }
 
