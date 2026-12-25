@@ -36,7 +36,9 @@ final class CallAudio {
         try {
             // This ROM maps VOICE_DOWNLINK (3) to HAL incall-rec-downlink.
             // Never fall back to MIC or VOICE_CALL (which includes local uplink).
-            record=new AudioRecord.Builder().setContext(context).setAudioSource(MediaRecorder.AudioSource.VOICE_DOWNLINK)
+            AudioRecord.Builder recBuilder=new AudioRecord.Builder();
+            if(android.os.Build.VERSION.SDK_INT>=31)recBuilder.setContext(context);
+            record=recBuilder.setAudioSource(MediaRecorder.AudioSource.VOICE_DOWNLINK)
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                 .setBufferSizeInBytes(Math.max(4096,AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT))).build();
             preferredTx=tx;openedInCall=manager.getMode()==AudioManager.MODE_IN_CALL;useMono=false;track=openTrack(tx,false);

@@ -53,6 +53,7 @@
 - **`bridge/telephony/CallAudio.java`**
   - 有 `incall_music -> TELEPHONY_TX` 路由时维持严格校验（并在立体声落空时自动回退 `CHANNEL_OUT_MONO`）；若 ROM 根本未将 `incall_music` 路由至 `TELEPHONY_TX`，则允许直接放行已处于 `active && telephony` 的 `voice_tx` 输出。
   - 若有 `incall_music` 路由但双声道与单声道均在 3 秒内未验证成功，保留上游 `degradeUplinkOnly()` 降级为仅保留下行音频，避免整通电话断流。
+  - `AudioRecord.Builder.setContext(context)` 仅在 `SDK_INT >= 31` 调用，避免 Android 11（API 30）来电/拨号初始化音频时触发 `NoSuchMethodError` 导致 `:privileged` 进程崩溃。
 - **`scripts/activate-host.sh` / `host/app/src/main/java/app/phonelink/host/Activation.java`**
   - 保留上游移除 `pm grant app.phonelink.host android.permission.POST_NOTIFICATIONS` 的修复（避免 MIUI/HyperOS 权限云同步回滚强杀进程）。
   - 按 `ro.build.version.sdk` 动态使用 `if/else`（默认回退 `0`，Android 12+ 启动 `PrivilegeAnchor` 并带 `--no-restart`，Android 11 直接省略 `--no-restart` 避免 `Error: Unknown option: --no-restart`）；激活命令统一推荐跨平台 `adb push activate-host.sh /data/local/tmp/activate-host.sh && adb shell sh /data/local/tmp/activate-host.sh`（避免 Windows PowerShell `$(cat ...)` 将脚本拼成 `#` 注释行）。
