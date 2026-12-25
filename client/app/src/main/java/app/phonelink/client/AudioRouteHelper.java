@@ -32,6 +32,7 @@ final class AudioRouteHelper {
 
     /** Ensure incoming call ringtone always routes through the main loudspeaker, never stuck in earpiece. */
     static void routeForRingtone(Context ctx) {
+        if (callAudioActive) return;
         AudioManager am = ctx.getSystemService(AudioManager.class);
         if (am == null) return;
         try {
@@ -49,6 +50,19 @@ final class AudioRouteHelper {
                     .setAudioAttributes(attrs)
                     .build();
                 am.requestAudioFocus(ringtoneFocusRequest);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Abandon transient ringtone audio focus without disrupting an active call route. */
+    static void abandonRingtoneFocus(Context ctx) {
+        AudioManager am = ctx.getSystemService(AudioManager.class);
+        if (am == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && ringtoneFocusRequest != null) {
+                am.abandonAudioFocusRequest(ringtoneFocusRequest);
+                ringtoneFocusRequest = null;
             }
         } catch (Exception ignored) {
         }
