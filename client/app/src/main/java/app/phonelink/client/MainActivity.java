@@ -460,7 +460,7 @@ public class MainActivity extends Activity {
         String hostId = intent != null ? intent.getStringExtra(EXTRA_HOST_ID) : null;
         boolean autoAnswer = intent != null && intent.getBooleanExtra(EXTRA_AUTO_ANSWER, false);
         if (autoAnswer) {
-            KeepAliveService.stopRinging(this);
+            KeepAliveService.stopRinging(this, hostId);
             NotificationHelper.cancelIncomingCall(this);
         }
         String url = cfg.buildWebUrl(path, hostId, autoAnswer);

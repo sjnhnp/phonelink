@@ -171,7 +171,7 @@ public class IncomingCallActivity extends Activity {
 
         Button answerBtn = makeCircleButton("接听", "#22C55E");
         answerBtn.setOnClickListener(v -> {
-            KeepAliveService.stopRinging(this);
+            KeepAliveService.stopRinging(this, hostId);
             NotificationHelper.cancelIncomingCall(this);
             KeyguardManager km = getSystemService(KeyguardManager.class);
             if (km != null && km.isKeyguardLocked()) {

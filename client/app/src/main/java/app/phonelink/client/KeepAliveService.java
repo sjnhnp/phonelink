@@ -77,6 +77,8 @@ public class KeepAliveService extends Service {
     private volatile boolean authenticated = false;
     private volatile String activeRingingHostId = null;
     private volatile String activeRingingNumber = "";
+    private volatile String suppressedHostId = null;
+    private volatile long suppressedUntilMs = 0L;
     private Ringtone activeRingtone;
     private Vibrator activeVibrator;
     private volatile boolean ringingActive = false;
@@ -171,10 +173,15 @@ public class KeepAliveService extends Service {
     }
 
     static void stopRinging(Context ctx) {
+        stopRinging(ctx, null);
+    }
+
+    static void stopRinging(Context ctx, String hostId) {
         if (!serviceRunning) return;
         try {
             Intent i = new Intent(ctx, KeepAliveService.class);
             i.setAction(ACTION_STOP_RINGING);
+            if (hostId != null && !hostId.isEmpty()) i.putExtra(EXTRA_HOST_ID, hostId);
             ctx.startService(i);
         } catch (Exception ignored) {
         }
@@ -273,6 +280,12 @@ public class KeepAliveService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_STOP_RINGING.equals(action)) {
+            String targetHost = intent.getStringExtra(EXTRA_HOST_ID);
+            if (targetHost == null || targetHost.isEmpty()) targetHost = activeRingingHostId;
+            if (targetHost != null && !targetHost.isEmpty()) {
+                suppressedHostId = targetHost;
+                suppressedUntilMs = SystemClock.elapsedRealtime() + 10000L;
+            }
             activeRingingHostId = null;
             activeRingingNumber = "";
             stopRingtoneAndVibration();
@@ -284,6 +297,10 @@ public class KeepAliveService extends Service {
         }
         if (ACTION_HANGUP.equals(action)) {
             String hostId = intent.getStringExtra(EXTRA_HOST_ID);
+            if (hostId != null && !hostId.isEmpty()) {
+                suppressedHostId = hostId;
+                suppressedUntilMs = SystemClock.elapsedRealtime() + 10000L;
+            }
             sendHangup(hostId);
             clearIncomingCall(hostId);
             return START_STICKY;
@@ -596,6 +613,10 @@ public class KeepAliveService extends Service {
                     String newState = call != null ? call.optString("state", "idle") : "idle";
                     String newNumber = call != null ? call.optString("number", "").trim() : "";
                     String prevState = hostCallStates.put(hostId, newState);
+                    if (!"ringing".equals(newState) && hostId.equals(suppressedHostId)) {
+                        suppressedHostId = null;
+                        suppressedUntilMs = 0L;
+                    }
                     if ("ringing".equals(newState) && !"ringing".equals(prevState)) {
                         triggerIncomingCall(hostId, hostName, newNumber, "来电振铃");
                     } else if ("ringing".equals(newState) && !newNumber.isEmpty() && !newNumber.equals(activeRingingNumber)) {
@@ -646,6 +667,9 @@ public class KeepAliveService extends Service {
 
     private void triggerIncomingCall(String hostId, String hostName, String number, String detail) {
         if (hostId == null || hostId.isEmpty()) return;
+        if (hostId.equals(suppressedHostId) && SystemClock.elapsedRealtime() < suppressedUntilMs) {
+            return;
+        }
         String cleanNumber = number == null ? "" : number.trim();
         if (hostId.equals(activeRingingHostId) && cleanNumber.isEmpty() && !activeRingingNumber.isEmpty()) {
             cleanNumber = activeRingingNumber;
