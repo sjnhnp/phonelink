@@ -90,6 +90,7 @@
   - 在 `ringing` 阶段收到后续非空来电号码时，刷新通知与 `IncomingCallActivity` 显示（避免来电页面停留在「未知号码」）。
   - 后台来电按锁屏/息屏状态确定性分流（锁屏/息屏走 `FullScreenIntent` + `IncomingCallActivity`，亮屏解锁仅弹高优先级横幅通知带「接听/挂断」），并由 `KeepAliveService` 作为唯一铃声/震动源（`phonelink_incoming_call_v3` 静默通道，避免双响）。
   - `stopRingtoneAndVibration()` 仅调用 `abandonRingtoneFocus()` 与 `ensureNormalIfIdle()`，`routeForRingtone()` 在 `callAudioActive` 时直接返回，防止异步停铃声把刚进入 `MODE_IN_COMMUNICATION` 的通话重置回 `MODE_NORMAL`（导致上行静音 `-70 dBFS`）。
+  - 接听/挂断后短时抑制同 `hostId` 的重复 `ringing` 推送，且 `ready`/`host_state` 仅在 `connected == true` 时才触发响铃，离线立即清理来电提醒（防止主机离线/崩溃后客户端重开无限循环假来电）。
   - 使用 `ContactsHelper`（`READ_CONTACTS`）在主力机本地将号码映射为系统通讯录姓名（如「小明」），绝不上传服务器。
 - **`client/app/src/main/res/drawable/ic_message.xml` / `NotificationHelper.java`**
   - 新短信通知（`path` 以 `/sms` 开头）使用白色单色气泡图标 `ic_message`，来电/保活/上下线保持 `ic_phone`。

@@ -421,9 +421,20 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       entry.pcmHistory = [];
       entry.mediaDiagnostics = null;
       for (const listener of entry.connectionListeners) listener(connected);
+      const nextCall = !connected && ['ringing', 'offhook'].includes(entry.state.call?.state)
+        ? { state: 'idle', number: '', at: Date.now(), subscriptionId: null, phase: 'idle', precise: false, foreground: 'idle', background: 'idle', ringing: 'idle' }
+        : entry.state.call;
+      if (!connected && nextCall !== entry.state.call) {
+        try {
+          store.observeCall(entry.id, nextCall);
+        } catch {}
+        entry.pendingDialAttribution = null;
+      }
       entry.state = {
         ...entry.state,
         connected: false,
+        call: nextCall,
+        callRecordId: !connected ? store.currentCallId(entry.id) : entry.state.callRecordId,
         error: connected ? '同步设备状态' : '托管端离线，数据可能陈旧',
       };
       publishState(entry);

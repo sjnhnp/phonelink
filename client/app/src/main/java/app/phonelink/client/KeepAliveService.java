@@ -585,11 +585,12 @@ public class KeepAliveService extends Service {
                         if (h == null) continue;
                         String id = h.optString("id", "");
                         hostNames.put(id, h.optString("name", id));
-                        hostConnected.put(id, h.optBoolean("connected", false));
+                        boolean hConnected = h.optBoolean("connected", false);
+                        hostConnected.put(id, hConnected);
                         JSONObject call = h.optJSONObject("call");
                         String state = call != null ? call.optString("state", "idle") : "idle";
-                        hostCallStates.put(id, state);
-                        if ("ringing".equals(state)) {
+                        hostCallStates.put(id, hConnected ? state : "idle");
+                        if (hConnected && "ringing".equals(state)) {
                             triggerIncomingCall(id, h.optString("name", id), call.optString("number", ""), "正在振铃");
                         }
                     }
@@ -613,6 +614,17 @@ public class KeepAliveService extends Service {
                     String newState = call != null ? call.optString("state", "idle") : "idle";
                     String newNumber = call != null ? call.optString("number", "").trim() : "";
                     String prevState = hostCallStates.put(hostId, newState);
+                    if (!nowConnected) {
+                        hostCallStates.put(hostId, "idle");
+                        if (hostId.equals(suppressedHostId)) {
+                            suppressedHostId = null;
+                            suppressedUntilMs = 0L;
+                        }
+                        if (hostId.equals(activeRingingHostId)) {
+                            clearIncomingCall(hostId);
+                        }
+                        return;
+                    }
                     if (!"ringing".equals(newState) && hostId.equals(suppressedHostId)) {
                         suppressedHostId = null;
                         suppressedUntilMs = 0L;
