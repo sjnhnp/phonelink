@@ -25,6 +25,7 @@ public final class TelephonyCore {
     final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
     final List<Object> receivers = new ArrayList<>();
     final Map<Integer, Object> preciseListeners = new ConcurrentHashMap<>();
+    final Map<Integer, CoarseListenerEntry> coarseListeners = new ConcurrentHashMap<>();
     final TelephonyManager phone;
     final TelecomManager telecom;
     final SubscriptionManager subscriptionManager;
@@ -32,7 +33,18 @@ public final class TelephonyCore {
     final CallState signals = new CallState();
     final Object audioLock = new Object();
     volatile boolean audioHadCall;
-    volatile long callStartedAt, callNumberSeq;
+    boolean callWasLive;
+    volatile long callNumberSeq;
+    static final class CoarseListenerEntry {
+        final TelephonyManager tm;
+        @SuppressWarnings("deprecation")
+        final PhoneStateListener listener;
+        @SuppressWarnings("deprecation")
+        CoarseListenerEntry(TelephonyManager tm, PhoneStateListener listener) {
+            this.tm = tm;
+            this.listener = listener;
+        }
+    }
     static final String ACTION_OPPO_SPEECH_SMS_RECEIVED = "android.provider.OppoSpeechAssist.SMS_RECEIVED";
     static final int SMS_RECENT_WINDOW = 30;
     static final int SMS_SEEN_CACHE_MAX = 512;
@@ -44,6 +56,7 @@ public final class TelephonyCore {
     long lastSmsDate;
     final LinkedHashSet<String> seenSmsFingerprints = new LinkedHashSet<>();
     final LinkedHashMap<String, Long> recentBroadcasts = new LinkedHashMap<>();
+    final ConcurrentHashMap<String, SmsConfirmGuard.Tracker> pendingSmsSends = new ConcurrentHashMap<>();
     final String epoch = UUID.randomUUID().toString();
     final String sentAction = "phone.telephony.SENT." + UUID.randomUUID();
     final String deliveredAction = "phone.telephony.DELIVERED." + UUID.randomUUID();
@@ -57,7 +70,7 @@ public final class TelephonyCore {
         phone = platform.context.getSystemService(TelephonyManager.class);
         telecom = platform.context.getSystemService(TelecomManager.class);
         subscriptionManager = platform.context.getSystemService(SubscriptionManager.class);
-        signals.coarse(phone.getCallState(), "");
+        signals.coarse(currentAggregatedCallState(), "");
         call = callSnapshot();
         seedSmsState();
         IntentFilter incoming = new IntentFilter(Telephony.Sms.Intents.SMS_RECEIVED_ACTION);
@@ -68,37 +81,18 @@ public final class TelephonyCore {
             worker.execute(() -> handleIncomingSmsIntent(receivedIntent));
             worker.schedule(this::pollSms, 500, TimeUnit.MILLISECONDS);
         }));
-        IntentFilter phoneState = new IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED);
-        receivers.add(platform.receive(phoneState, (intent, result) -> {
-            String stateStr = intent.getStringExtra(TelephonyManager.EXTRA_STATE);
-            String num = CallState.cleanNumber(intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER));
-            if (!num.isEmpty() && !TelephonyManager.EXTRA_STATE_IDLE.equals(stateStr)) {
-                boolean updated = false;
-                JSONObject snapshot;
-                synchronized (signals) {
-                    if (!num.equals(signals.number)) {
-                        signals.number = num;
-                        signals.at = System.currentTimeMillis();
-                        call = callSnapshot();
-                        updated = true;
-                    }
-                    snapshot = call;
-                }
-                if (updated) emit("call", snapshot);
-            }
+        IntentFilter phoneStateFilter = new IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED);
+        phoneStateFilter.setPriority(Integer.MAX_VALUE);
+        receivers.add(platform.receive(phoneStateFilter, (intent, result) -> {
+            final Intent receivedIntent = intent != null ? new Intent(intent) : null;
+            main.post(() -> handlePhoneStateIntent(receivedIntent));
         }));
-        phone.listen(new PhoneStateListener() {
-            @Override public void onCallStateChanged(int value, String number) {
-                synchronized (signals) { signals.coarse(value, number); call = callSnapshot(); }
-                callChanged();
-            }
-        }, PhoneStateListener.LISTEN_CALL_STATE);
         syncPreciseListeners();
         worker.scheduleWithFixedDelay(this::pollSms, 2, 2, TimeUnit.SECONDS);
         worker.scheduleWithFixedDelay(this::audioDiagnostics, 1, 1, TimeUnit.SECONDS);
     }
 
-    /** Ensure every active subscription has its own precise call state listener (multi-SIM safe). */
+    /** Ensure every active subscription has its own precise and coarse call state listeners (multi-SIM safe). */
     synchronized void syncPreciseListeners() {
         Set<Integer> activeIds = new LinkedHashSet<>();
         try {
@@ -120,28 +114,64 @@ public final class TelephonyCore {
                 it.remove();
             }
         }
+        for (Iterator<Map.Entry<Integer, CoarseListenerEntry>> it = coarseListeners.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<Integer, CoarseListenerEntry> entry = it.next();
+            if (!activeIds.contains(entry.getKey())) {
+                try {
+                    entry.getValue().tm.listen(entry.getValue().listener, PhoneStateListener.LISTEN_NONE);
+                } catch (Throwable ignored) {}
+                it.remove();
+            }
+        }
 
-        // Register listeners for any newly active subscription
+        // Register per-SIM coarse LISTEN_CALL_STATE listeners (caller ID arrives per phoneId/subId)
+        for (int subId : activeIds) {
+            if (coarseListeners.containsKey(subId)) continue;
+            try {
+                final int listenSubId = subId;
+                TelephonyManager subTm = phone.createForSubscriptionId(listenSubId);
+                @SuppressWarnings("deprecation")
+                PhoneStateListener listener = new PhoneStateListener(main::post) {
+                    @Override public void onCallStateChanged(int value, String number) {
+                        boolean shouldPublish;
+                        synchronized (signals) {
+                            boolean wasLive = signals.isLive();
+                            int prevCoarse = signals.coarse;
+                            String prevNumber = signals.number;
+                            if (!signals.coarseForSub(listenSubId, value, number, System.currentTimeMillis())) {
+                                return;
+                            }
+                            call = callSnapshot();
+                            shouldPublish = wasLive
+                                || value != TelephonyManager.CALL_STATE_IDLE
+                                || prevCoarse != value
+                                || !prevNumber.equals(signals.number);
+                        }
+                        if (shouldPublish) callChanged();
+                    }
+                };
+                subTm.listen(listener, PhoneStateListener.LISTEN_CALL_STATE);
+                coarseListeners.put(listenSubId, new CoarseListenerEntry(subTm, listener));
+            } catch (Exception error) {
+                System.err.println("Coarse call listener unavailable for subId " + subId + ": " + error(error));
+            }
+        }
+
+        // Register precise call state listeners for any newly active subscription
         for (int subId : activeIds) {
             if (preciseListeners.containsKey(subId)) continue;
             try {
                 final int listenSubId = subId;
                 Object listener = platform.listenPreciseForSub(listenSubId, values -> {
-                    boolean subLive = values[0] > 0 || values[1] > 0 || values[2] > 0;
                     synchronized (this) {
                         synchronized (signals) {
-                            // Ignore idle noise from another SIM while a different SIM has an active call
-                            if (!subLive && signals.subscriptionId > 0 && signals.subscriptionId != listenSubId
-                                && (signals.foreground > 0 || signals.ringing > 0 || signals.background > 0)) {
+                            boolean wasIdleForIms = signals.foreground <= 0 && signals.ringing <= 0;
+                            if (!signals.preciseForSub(listenSubId, values, System.currentTimeMillis())) {
                                 return;
                             }
-                            if ((signals.foreground <= 0 && signals.ringing <= 0) && (values[0] > 0 || values[1] > 0)) {
+                            if (wasIdleForIms && (values[0] > 0 || values[1] > 0)) {
                                 imsDisconnectCause = null;
                             }
-                            if (subLive || signals.subscriptionId <= 0 || signals.subscriptionId == listenSubId) {
-                                signals.subscriptionId = listenSubId;
-                            }
-                            signals.precise(values);
                             call = callSnapshot();
                         }
                         emit("call", call);
@@ -179,6 +209,94 @@ public final class TelephonyCore {
         }
     }
 
+    int currentAggregatedCallState() {
+        int state = TelephonyManager.CALL_STATE_IDLE;
+        try {
+            List<SubscriptionInfo> active = subscriptionManager.getActiveSubscriptionInfoList();
+            if (active != null && !active.isEmpty()) {
+                for (SubscriptionInfo s : active) {
+                    int subId = s.getSubscriptionId();
+                    if (subId <= 0) continue;
+                    int subState = phone.createForSubscriptionId(subId).getCallStateForSubscription();
+                    if (subState == TelephonyManager.CALL_STATE_RINGING) return TelephonyManager.CALL_STATE_RINGING;
+                    if (subState == TelephonyManager.CALL_STATE_OFFHOOK) state = TelephonyManager.CALL_STATE_OFFHOOK;
+                }
+                return state;
+            }
+        } catch (Throwable ignored) {}
+        @SuppressWarnings("deprecation")
+        int fallback = phone.getCallState();
+        return fallback;
+    }
+
+    void handlePhoneStateIntent(Intent intent) {
+        if (intent == null) return;
+        String state = intent.getStringExtra(TelephonyManager.EXTRA_STATE);
+        @SuppressWarnings("deprecation")
+        String incoming = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
+        int subId = extractSubscriptionId(intent);
+        boolean changed;
+        synchronized (signals) {
+            changed = signals.phoneStateBroadcast(state, incoming, subId, System.currentTimeMillis());
+            if (changed) call = callSnapshot();
+        }
+        if (changed) callChanged();
+    }
+
+    JSONArray queryRecentCallLog(int limit) {
+        JSONArray fallback = new JSONArray();
+        try {
+            Bundle query = new Bundle();
+            query.putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, new String[]{"date"});
+            query.putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING);
+            query.putInt(ContentResolver.QUERY_ARG_LIMIT, limit);
+            String[] cols = new String[]{"number", "type", "date", "duration", "subscription_id"};
+            return platform.queryCallLog(cols, query, cursor -> {
+                JSONArray out = new JSONArray();
+                while (cursor.moveToNext() && out.length() < limit) {
+                    String num = CallState.normalizeNumber(cursor.isNull(0) ? "" : cursor.getString(0));
+                    if (num.isEmpty()) continue;
+                    int type = cursor.isNull(1) ? 0 : cursor.getInt(1);
+                    long date = cursor.isNull(2) ? 0L : cursor.getLong(2);
+                    long duration = cursor.isNull(3) ? 0L : cursor.getLong(3);
+                    Integer subId = null;
+                    if (!cursor.isNull(4)) {
+                        String rawSub = cursor.getString(4);
+                        if (rawSub != null) {
+                            try {
+                                int parsed = Integer.parseInt(rawSub.trim());
+                                if (parsed > 0) subId = parsed;
+                            } catch (NumberFormatException ignored) {}
+                        }
+                    }
+                    out.put(json(
+                        "number", num,
+                        "type", type,
+                        "date", date,
+                        "duration", duration,
+                        "subscriptionId", subId
+                    ));
+                }
+                return out;
+            });
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    void scheduleCallLogRefresh() {
+        Runnable emitRecent = () -> {
+            try {
+                JSONArray entries = queryRecentCallLog(5);
+                if (entries.length() > 0) {
+                    emit("call_log", json("entries", entries));
+                }
+            } catch (Throwable ignored) {}
+        };
+        worker.schedule(emitRecent, 800, TimeUnit.MILLISECONDS);
+        worker.schedule(emitRecent, 2000, TimeUnit.MILLISECONDS);
+    }
+
     static JSONObject json(Object... pairs) {
         JSONObject object = new JSONObject();
         try { for (int i = 0; i < pairs.length; i += 2) object.put((String) pairs[i], pairs[i + 1] == null ? JSONObject.NULL : pairs[i + 1]); }
@@ -211,44 +329,39 @@ public final class TelephonyCore {
     void callChanged(boolean publish) {
         if (publish) emit("call", call);
         boolean live = !Arrays.asList("idle", "unknown", "disconnected", "disconnecting").contains(call.optString("phase")) || !call.optString("state").equals("idle");
-        boolean prepare = false, stop = false;
-        long endedSeq = 0L, startedAt = 0L;
-        String endedNumber = "";
+        boolean prepare = false, stop = false, ended = false;
+        long liveSeq = 0L;
         synchronized (audioLock) {
             if (live && !audioHadCall) {
                 audioHadCall = true;
-                callStartedAt = System.currentTimeMillis();
                 callNumberSeq++;
+                liveSeq = callNumberSeq;
                 prepare = events != null;
             }
             if (!live && audioHadCall) {
                 audioHadCall = false;
                 stop = true;
-                endedSeq = callNumberSeq;
-                startedAt = callStartedAt;
+            }
+            if (live) {
+                callWasLive = true;
+            } else if (callWasLive) {
+                callWasLive = false;
+                ended = true;
             }
         }
         if (prepare) {
-            final long liveSeq = callNumberSeq;
+            final long seq = liveSeq;
             worker.execute(() -> {
                 if (!call.optString("state").equals("idle")) {
                     try { prepareAudio(); } catch (Throwable error) { emit("media", json("active", false, "error", error(error))); }
                 }
             });
             if (signals.number == null || signals.number.isEmpty()) {
-                scheduleRegistryNumberLookup(liveSeq, 0, 2);
+                scheduleRegistryNumberLookup(seq, 0, 2);
             }
         }
-        if (stop) {
-            stopAudio();
-            synchronized (signals) {
-                endedNumber = signals.number;
-                if (callNumberSeq == endedSeq) signals.number = "";
-            }
-            if (endedNumber.isEmpty() && startedAt > 0) {
-                scheduleCallLogBackfill(endedSeq, startedAt, 800, 1);
-            }
-        }
+        if (stop) stopAudio();
+        if (ended) scheduleCallLogRefresh();
     }
 
     void scheduleRegistryNumberLookup(long liveSeq, long delayMs, int retriesLeft) {
@@ -261,7 +374,7 @@ public final class TelephonyCore {
             if (!found.isEmpty()) {
                 JSONObject snapshot = null;
                 synchronized (signals) {
-                    if (callNumberSeq == liveSeq && audioHadCall && signals.number.isEmpty()) {
+                    if (callNumberSeq == liveSeq && audioHadCall && signals.number.isEmpty() && signals.isLive()) {
                         signals.number = found;
                         signals.at = System.currentTimeMillis();
                         call = callSnapshot();
@@ -273,38 +386,6 @@ public final class TelephonyCore {
             }
             if (retriesLeft > 0 && callNumberSeq == liveSeq && audioHadCall) {
                 scheduleRegistryNumberLookup(liveSeq, 250, retriesLeft - 1);
-            }
-        }, delayMs, TimeUnit.MILLISECONDS);
-    }
-
-    void scheduleCallLogBackfill(long endedSeq, long startedAt, long delayMs, int retriesLeft) {
-        worker.schedule(() -> {
-            if (callNumberSeq != endedSeq) return;
-            try {
-                Bundle query = new Bundle();
-                query.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "date DESC");
-                String found = platform.queryCallLog(new String[]{"number", "date"}, query, cursor -> {
-                    if (!cursor.moveToFirst()) return "";
-                    long date = cursor.isNull(1) ? 0L : cursor.getLong(1);
-                    if (date < startedAt - 15000L) return "";
-                    return CallState.cleanNumber(cursor.isNull(0) ? "" : cursor.getString(0));
-                });
-                if (!found.isEmpty() && callNumberSeq == endedSeq) {
-                    JSONObject snapshot;
-                    synchronized (signals) {
-                        if (callNumberSeq != endedSeq) return;
-                        snapshot = callSnapshot();
-                        snapshot.put("number", found);
-                        snapshot.put("at", System.currentTimeMillis());
-                    }
-                    emit("call", snapshot);
-                    return;
-                }
-            } catch (Exception error) {
-                System.err.println("CallLog backfill failed: " + error(error));
-            }
-            if (retriesLeft > 0 && callNumberSeq == endedSeq) {
-                scheduleCallLogBackfill(endedSeq, startedAt, 1500, retriesLeft - 1);
             }
         }, delayMs, TimeUnit.MILLISECONDS);
     }
@@ -812,7 +893,7 @@ public final class TelephonyCore {
         if (op.equals("media_prepare") || op.equals("media_start")) {
             Wire.fields(args, "mode");
             String mode = args.optString("mode", "human");
-            if (!mode.equals("human") && !mode.equals("gpt")) throw new IllegalArgumentException("Invalid media mode");
+            if (!mode.equals("human")) throw new IllegalArgumentException("Invalid media mode");
             return args;
         }
         if (!Arrays.asList("status", "answer", "hangup", "media_stop").contains(op)) throw new IllegalArgumentException("Unknown operation");
@@ -826,13 +907,18 @@ public final class TelephonyCore {
 
     PendingIntent receipt(String action, String id, int part, int parts) throws Exception {
         return platform.receipt((intent, result) -> {
+            boolean isSent = action.equals(sentAction);
+            if (isSent) {
+                SmsConfirmGuard.Tracker tracker = pendingSmsSends.get(id);
+                if (tracker != null) tracker.markPartSent(part, result);
+            }
             int deliveryStatus = -1;
             if (intent != null && intent.hasExtra("pdu")) try {
                 SmsMessage report = SmsMessage.createFromPdu(intent.getByteArrayExtra("pdu"), intent.getStringExtra("format"));
                 if (report != null) deliveryStatus = report.getStatus();
             } catch (Exception ignored) {}
             emit("sms_status", json("id", id, "part", part, "parts", parts, "resultCode", result,
-                "deliveryStatus", deliveryStatus, "phase", action.equals(sentAction) ? "sent" : "delivered"));
+                "deliveryStatus", deliveryStatus, "phase", isSent ? "sent" : "delivered"));
         });
     }
 
@@ -840,13 +926,14 @@ public final class TelephonyCore {
         validate(op, args);
         if (op.equals("status")) {
             syncPreciseListeners();
-            int current = phone.getCallState();
+            int current = currentAggregatedCallState();
             if (current != signals.coarse) { synchronized (signals) { signals.coarse(current, ""); call = callSnapshot(); } callChanged(); }
             boolean locked = platform.isDeviceLocked();
             return json(
                 "call", call,
                 "subscriptions", subscriptions(),
                 "battery", platform.queryBattery(),
+                "recentCallLog", queryRecentCallLog(20),
                 "highestSmsId", highestSms(),
                 "smsReceiver", true,
                 "callListener", true,
@@ -946,13 +1033,31 @@ public final class TelephonyCore {
         markAttempt(id);
         if (op.equals("send")) {
             int subId = requireActiveSubscription(args, true);
+            String number = Wire.number(args);
+            String body = Wire.body(args);
             SmsManager sms = Build.VERSION.SDK_INT >= 31
                 ? platform.context.getSystemService(SmsManager.class).createForSubscriptionId(subId)
                 : SmsManager.getSmsManagerForSubscriptionId(subId);
-            ArrayList<String> parts = sms.divideMessage(Wire.body(args));
+            ArrayList<String> parts = sms.divideMessage(body);
+            SmsConfirmGuard.Tracker tracker = new SmsConfirmGuard.Tracker(id, number, body, parts.size());
+            pendingSmsSends.put(id, tracker);
             ArrayList<PendingIntent> sent = new ArrayList<>(), delivered = new ArrayList<>();
             for (int i = 0; i < parts.size(); i++) { sent.add(receipt(sentAction, id, i, parts.size())); delivered.add(receipt(deliveredAction, id, i, parts.size())); }
-            sms.sendMultipartTextMessage(Wire.number(args), null, parts, sent, delivered);
+            try {
+                sms.sendMultipartTextMessage(number, null, parts, sent, delivered);
+            } catch (Throwable error) {
+                pendingSmsSends.remove(id, tracker);
+                throw error;
+            }
+            SmsConfirmGuard.launchAsync(platform, tracker, errorMessage -> emit("sms_status", json(
+                "id", id,
+                "part", 0,
+                "parts", parts.size(),
+                "resultCode", 0,
+                "deliveryStatus", -1,
+                "phase", "sent",
+                "error", errorMessage
+            )), () -> pendingSmsSends.remove(id, tracker));
             return json("accepted", true, "parts", parts.size(), "status", "submitted", "subscriptionId", subId);
         }
         if (op.equals("dial")) {
@@ -966,12 +1071,18 @@ public final class TelephonyCore {
                 PhoneAccountHandle handle = resolvePhoneAccountHandle(subId);
                 extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle);
             }
+            String dialNumber = Wire.number(args);
             synchronized (signals) {
-                signals.number = Wire.number(args);
-                if (subId > 0) signals.subscriptionId = subId;
-                call = callSnapshot();
+                signals.armPendingDial(dialNumber, subId, System.currentTimeMillis());
             }
-            telecom.placeCall(Uri.fromParts("tel", Wire.number(args), null), extras);
+            try {
+                telecom.placeCall(Uri.fromParts("tel", dialNumber, null), extras);
+            } catch (Throwable error) {
+                synchronized (signals) {
+                    signals.clearPendingDial();
+                }
+                throw error;
+            }
             return json("accepted", true, "subscriptionId", subId > 0 ? subId : null);
         }
         if (op.equals("answer")) {

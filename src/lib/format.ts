@@ -1,3 +1,27 @@
+export function normalizePhoneNumber(raw: string): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const compact = trimmed.replace(/[\s\-().]/g, '');
+  if (/[a-zA-Z]/.test(compact)) return compact.toLowerCase();
+  const digits = compact.replace(/[^0-9]/g, '');
+  return digits || compact.toLowerCase();
+}
+
+export function phoneNumbersMatch(rawA: string, rawB: string): boolean {
+  const a = normalizePhoneNumber(rawA);
+  const b = normalizePhoneNumber(rawB);
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (/^[0-9]+$/.test(a) && /^[0-9]+$/.test(b)) {
+    const minLen = Math.min(a.length, b.length);
+    if (minLen >= 7 && (a.endsWith(b) || b.endsWith(a))) return true;
+    if (minLen >= 10 && a.slice(-10) === b.slice(-10)) return true;
+    if (minLen >= 5 && Math.abs(a.length - b.length) <= 4 && (a.endsWith(b) || b.endsWith(a))) return true;
+  }
+  return false;
+}
+
 export function formatRelativeTime(ts: number): string {
   if (!ts || !Number.isFinite(ts)) return '';
   const now = new Date();

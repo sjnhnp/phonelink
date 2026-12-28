@@ -99,7 +99,7 @@ async function readJsonBody(req, limit = 65536) {
   return parsed;
 }
 
-export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
+export function createApp(config, { enableWebRtc = true, sessionTtlMs, smsSendTimeoutMs } = {}) {
   const clients = new Set();
   const store = createStore(config.telephony.stateDbPath);
   const auth = createAuthManager(config, store, { sessionTtlMs });
@@ -113,7 +113,7 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
     }
   }
 
-  const hostManager = createHostManager(config, { broadcast, store, enableWebRtc });
+  const hostManager = createHostManager(config, { broadcast, store, enableWebRtc, smsSendTimeoutMs });
   const mediaBridge = createMediaBridge(config, hostManager, broadcast);
 
   function serveStatic(req, res, pathname) {

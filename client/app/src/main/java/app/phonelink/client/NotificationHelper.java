@@ -87,14 +87,22 @@ final class NotificationHelper {
     }
 
     static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String detail) {
-        showIncomingCall(ctx, hostId, hostName, number, "", detail);
+        showIncomingCall(ctx, hostId, hostName, number, "", detail, true, false);
+    }
+
+    static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String detail, boolean updateOnly) {
+        showIncomingCall(ctx, hostId, hostName, number, "", detail, true, updateOnly);
     }
 
     static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String contactName, String detail) {
-        showIncomingCall(ctx, hostId, hostName, number, contactName, detail, true);
+        showIncomingCall(ctx, hostId, hostName, number, contactName, detail, true, false);
     }
 
     static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String contactName, String detail, boolean useFullScreen) {
+        showIncomingCall(ctx, hostId, hostName, number, contactName, detail, useFullScreen, false);
+    }
+
+    static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String contactName, String detail, boolean useFullScreen, boolean updateOnly) {
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm == null) return;
 

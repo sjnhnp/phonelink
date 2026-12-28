@@ -291,6 +291,7 @@ export function ClientProvider({ children }: { children: ReactNode }) {
               smsId: typeof msg.smsId === 'number' ? msg.smsId : undefined,
               number: typeof msg.number === 'string' ? msg.number : undefined,
             };
+            const updateOnly = msg.updateOnly === true;
             if (msg.kind === 'sms' && isEncryptedBody(rawBody)) {
               const { privateKey } = loadStoredE2eeKeys();
               void tryDecryptBody(rawBody, privateKey).then(res => {
@@ -299,8 +300,20 @@ export function ClientProvider({ children }: { children: ReactNode }) {
                 playAlertSound(msg.kind);
               });
             } else {
-              setAlerts(prev => [baseItem, ...prev].slice(0, 12));
-              playAlertSound(msg.kind);
+              setAlerts(prev => {
+                if (updateOnly && msg.kind === 'incoming_call') {
+                  const idx = prev.findIndex(a => a.kind === 'incoming_call' && a.hostId === msg.hostId);
+                  if (idx >= 0) {
+                    const next = [...prev];
+                    next[idx] = { ...next[idx], title: baseItem.title, body: baseItem.body, number: baseItem.number, at: baseItem.at };
+                    return next;
+                  }
+                }
+                return [baseItem, ...prev].slice(0, 12);
+              });
+              if (!updateOnly) {
+                playAlertSound(msg.kind);
+              }
             }
             return;
           }

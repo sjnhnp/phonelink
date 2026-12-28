@@ -1,6 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Check, Copy, Lock, MessageSquarePlus, Phone, RefreshCw, Search, Send, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  CheckCheck,
+  Copy,
+  Loader2,
+  Lock,
+  MessageSquarePlus,
+  Phone,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
+  X,
+} from 'lucide-react';
 import { useClient } from '../lib/client';
 import { useContacts } from '../lib/contacts';
 import {
@@ -11,11 +26,17 @@ import {
   loadStoredE2eeKeys,
   tryDecryptBody,
 } from '../lib/e2ee';
-import { copyText, extractVerificationCode, formatRelativeTime } from '../lib/format';
-import type { NumberProfile, SmsMessage, SmsReceipt, SwitchProfileResult } from '../lib/types';
+import { copyText, extractVerificationCode, formatRelativeTime, phoneNumbersMatch } from '../lib/format';
+import type { NumberProfile, SmsMessage, SmsSendStatus, SwitchProfileResult } from '../lib/types';
 import { ProfilePicker } from '../components/ProfilePicker';
+import { HostChipStrip } from '../components/HostChipStrip';
 
 const QUERY_STORAGE_KEY = 'phonelink:sms-query:v2';
+
+function resolveOutgoingStatus(m: SmsMessage): SmsSendStatus {
+  if (m.type !== 2) return '';
+  return m.sendStatus || 'sent';
+}
 
 function formatLocalTag(m: SmsMessage): string {
   if (m.localLabel) return m.localLabel;
@@ -42,7 +63,7 @@ interface SmsThreadItem {
 
 export function SmsPage() {
   const navigate = useNavigate();
-  const { wsStatus, activeHost, activeHostId, apiFetch, requestHost, onSmsEvent, e2eeVersion } = useClient();
+  const { wsStatus, hosts, activeHost, activeHostId, setActiveHostId, apiFetch, requestHost, onSmsEvent, e2eeVersion } = useClient();
   const { getContactName } = useContacts();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -104,7 +125,6 @@ export function SmsPage() {
   const [composeBody, setComposeBody] = useState('');
   const [composeProfileId, setComposeProfileId] = useState('');
   const [composeSwitching, setComposeSwitching] = useState(false);
-  const [composeConfirm, setComposeConfirm] = useState(false);
   const [composeSending, setComposeSending] = useState(false);
   const [composeFeedback, setComposeFeedback] = useState('');
 
@@ -114,13 +134,11 @@ export function SmsPage() {
   const [replyManualRequired, setReplyManualRequired] = useState(false);
   const [replyNotice, setReplyNotice] = useState('');
   const [replySwitching, setReplySwitching] = useState(false);
-  const [replyConfirm, setReplyConfirm] = useState(false);
   const [replySending, setReplySending] = useState(false);
+  const [retryingId, setRetryingId] = useState<number | null>(null);
   const [replyFeedback, setReplyFeedback] = useState('');
 
-  const [receipts, setReceipts] = useState<SmsReceipt[]>([]);
-  const lastSentId = useRef('');
-  const confirmTimer = useRef<number | null>(null);
+  const seenCommandIdsRef = useRef<Set<string>>(new Set());
 
   // Pre-fill `to` when deep-linked from CallsPage
   useEffect(() => {
@@ -222,9 +240,9 @@ export function SmsPage() {
     [decryptedMap, e2eeKeys.privateKey]
   );
 
-  // Group flat messages into conversations by sender/recipient number (apply client-side filter when E2EE active)
+  // Group flat messages into conversations by normalized sender/recipient number (with client-side filter when E2EE active)
   const threads = useMemo<SmsThreadItem[]>(() => {
-    const map = new Map<string, SmsThreadItem>();
+    const items: SmsThreadItem[] = [];
     const qLower = appliedQ.trim().toLowerCase();
     for (const m of messages) {
       if (qLower) {
@@ -238,18 +256,19 @@ export function SmsPage() {
           (view.decrypted && view.text.toLowerCase().includes(qLower));
         if (!matches) continue;
       }
-      const key = m.number?.trim() || `#${m.id}`;
-      const existing = map.get(key);
+      const trimmed = m.number?.trim() || '';
+      const existing = trimmed ? items.find(t => t.number && phoneNumbersMatch(t.number, trimmed)) : undefined;
       if (!existing) {
-        map.set(key, { key, number: m.number || '', latest: m, count: 1 });
+        items.push({ key: trimmed || `#${m.id}`, number: trimmed, latest: m, count: 1 });
       } else {
         existing.count += 1;
         if (m.date > existing.latest.date || (m.date === existing.latest.date && m.id > existing.latest.id)) {
           existing.latest = m;
+          if (trimmed) existing.number = trimmed;
         }
       }
     }
-    return [...map.values()].sort((a, b) => b.latest.date - a.latest.date || b.latest.id - a.latest.id);
+    return items.sort((a, b) => b.latest.date - a.latest.date || b.latest.id - a.latest.id);
   }, [messages, appliedQ, resolveDisplayBody, getContactName]);
 
   // If deep-linked via ?smsId=<id> (from notification), resolve its number to open the thread directly
@@ -318,17 +337,12 @@ export function SmsPage() {
   const latestInThread = threadMessages.length > 0 ? threadMessages[threadMessages.length - 1] : resolvedSms;
   useEffect(() => {
     if (!inThreadView || !latestInThread) return;
-    setReplyConfirm(false);
     setReplyFeedback('');
     const matched = resolveProfileForMessage(latestInThread, profiles);
     if (matched) {
       setReplyManualRequired(false);
       setReplyProfileId(matched.id);
-      setReplyNotice(
-        matched.active
-          ? ''
-          : `原卡「${matched.label}」未激活，需先切换`
-      );
+      setReplyNotice(matched.active ? '' : `原卡「${matched.label}」未激活，需先切换`);
     } else {
       setReplyManualRequired(true);
       setReplyProfileId('');
@@ -344,34 +358,41 @@ export function SmsPage() {
     }, 30);
   }, [inThreadView, threadMessages.length, activeThreadNumber]);
 
+  const upsertMessageIntoState = useCallback(
+    (msg: SmsMessage) => {
+      if (msg.commandId) {
+        seenCommandIdsRef.current.add(msg.commandId);
+      }
+      const matchesQ =
+        !appliedQ ||
+        isEncryptedBody(msg.body) ||
+        msg.body.includes(appliedQ) ||
+        msg.number.includes(appliedQ);
+      const matchesProfile = !appliedProfile || msg.localProfileId === appliedProfile;
+      if (matchesQ && matchesProfile) {
+        setMessages(prev =>
+          [...prev.filter(m => m.id !== msg.id), msg].sort((a, b) => b.date - a.date || b.id - a.id)
+        );
+      }
+      if (inThreadView && activeThreadNumber && phoneNumbersMatch(msg.number, activeThreadNumber)) {
+        setThreadMessages(prev =>
+          [...prev.filter(m => m.id !== msg.id), msg].sort((a, b) => a.date - b.date || a.id - b.id)
+        );
+      }
+    },
+    [appliedQ, appliedProfile, inThreadView, activeThreadNumber]
+  );
+
   // Realtime WS updates
   useEffect(
     () =>
       onSmsEvent(evt => {
         if (evt.hostId !== activeHostId) return;
         if (evt.type === 'sms') {
-          const matchesQ =
-            !appliedQ ||
-            isEncryptedBody(evt.message.body) ||
-            evt.message.body.includes(appliedQ) ||
-            evt.message.number.includes(appliedQ);
-          const matchesProfile = !appliedProfile || evt.message.localProfileId === appliedProfile;
-          if (matchesQ && matchesProfile) {
-            setMessages(prev => [evt.message, ...prev.filter(m => m.id !== evt.message.id)]);
-          }
-          if (inThreadView && activeThreadNumber && evt.message.number === activeThreadNumber) {
-            setThreadMessages(prev =>
-              [...prev.filter(m => m.id !== evt.message.id), evt.message].sort((a, b) => a.date - b.date || a.id - b.id)
-            );
-          }
-        } else if (evt.type === 'sms_status') {
-          setReceipts(prev =>
-            [...prev.filter(r => r.id !== evt.receipt.id || r.phase !== evt.receipt.phase || r.part !== evt.receipt.part), evt.receipt].slice(-50)
-          );
-          if (evt.receipt.phase === 'sent') void loadSms({ sync: true });
+          upsertMessageIntoState(evt.message);
         }
       }),
-    [onSmsEvent, activeHostId, appliedQ, appliedProfile, loadSms, inThreadView, activeThreadNumber]
+    [onSmsEvent, activeHostId, upsertMessageIntoState]
   );
 
   const updateQuery = (mutate: (next: URLSearchParams) => void, replace = false) => {
@@ -406,12 +427,22 @@ export function SmsPage() {
 
   const openCompose = () => {
     setComposeFeedback('');
-    setComposeConfirm(false);
     updateQuery(next => next.set('compose', '1'));
   };
 
+  const syncSavedFilter = useCallback((nextQ: string, nextProfile: string) => {
+    try {
+      const p = new URLSearchParams();
+      if (nextQ) p.set('q', nextQ);
+      if (nextProfile) p.set('profile', nextProfile);
+      if (p.toString()) localStorage.setItem(QUERY_STORAGE_KEY, p.toString());
+      else localStorage.removeItem(QUERY_STORAGE_KEY);
+    } catch {}
+  }, []);
+
   const applySearch = () => {
     const clean = draftQ.trim();
+    syncSavedFilter(clean, appliedProfile);
     updateQuery(next => {
       if (clean) next.set('q', clean);
       else next.delete('q');
@@ -419,10 +450,35 @@ export function SmsPage() {
   };
 
   const applyProfileFilter = (profileId: string) => {
+    syncSavedFilter(appliedQ, profileId);
     updateQuery(next => {
       if (profileId) next.set('profile', profileId);
       else next.delete('profile');
     });
+  };
+
+  // Automatically clear ?profile= when it does not belong to the active host
+  useEffect(() => {
+    if (!activeHost || !appliedProfile) return;
+    if (!profiles.some(p => p.id === appliedProfile)) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('profile');
+      setSearchParams(next, { replace: true });
+      syncSavedFilter(appliedQ, '');
+    }
+  }, [activeHost, appliedProfile, appliedQ, profiles, searchParams, setSearchParams, syncSavedFilter]);
+
+  const handleSelectHost = (nextHostId: string) => {
+    if (nextHostId === activeHostId) return;
+    setActiveHostId(nextHostId);
+    if (appliedProfile) {
+      const nextHost = hosts.find(h => h.id === nextHostId);
+      const nextProfiles = nextHost?.profiles ?? [];
+      if (!nextProfiles.some(p => p.id === appliedProfile)) {
+        updateQuery(next => next.delete('profile'), true);
+        syncSavedFilter(appliedQ, '');
+      }
+    }
   };
 
   const clearFilters = () => {
@@ -456,77 +512,116 @@ export function SmsPage() {
     );
   };
 
-  const sendSmsMessage = async ({
-    targetNumber,
-    text,
-    profileId,
-    confirm,
-    setConfirm,
-    setSending,
-    setFeedback,
-    onSuccess,
-  }: {
-    targetNumber: string;
-    text: string;
-    profileId: string;
-    confirm: boolean;
-    setConfirm: (v: boolean) => void;
-    setSending: (v: boolean) => void;
-    setFeedback: (v: string) => void;
-    onSuccess: () => void;
-  }) => {
-    if (!activeHostId || !online || !text.trim()) return;
-    if (!confirm) {
-      setConfirm(true);
-      if (confirmTimer.current) clearTimeout(confirmTimer.current);
-      confirmTimer.current = window.setTimeout(() => setConfirm(false), 4000);
-      return;
-    }
-    setConfirm(false);
-    setSending(true);
-    setFeedback('');
+  const handleReplySend = async () => {
+    const text = replyBody;
+    if (!activeHostId || !online || !activeThreadNumber || !text.trim() || replySending || replySwitching) return;
+    setReplyBody('');
+    setReplySending(true);
+    setReplyFeedback('');
     try {
       let wireBody = text;
       if (outgoingE2eePub) {
         wireBody = await encryptWithPublicKey(outgoingE2eePub, text);
       }
       const args: { number: string; body: string; profileId?: string } = {
-        number: targetNumber.trim(),
+        number: activeThreadNumber.trim(),
         body: wireBody,
       };
-      if (profileId) args.profileId = profileId;
+      if (replyProfileId) args.profileId = replyProfileId;
       const res = await requestHost(activeHostId, { op: 'send', args });
-      if (!res.ok) {
-        setFeedback(res.error || '发送失败');
-        return;
+      if (res.data?.message) {
+        upsertMessageIntoState(res.data.message);
       }
-      lastSentId.current = res.id;
-      onSuccess();
-      setFeedback(`已提交 ${res.data?.parts ?? 1} 段短信${outgoingE2eePub ? '（已端到端加密）' : ''}`);
+      if (!res.ok && !seenCommandIdsRef.current.has(res.id)) {
+        setReplyFeedback(res.error || '发送失败');
+        setReplyBody(prev => (prev ? prev : text));
+      }
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : String(err));
+      setReplyFeedback(err instanceof Error ? err.message : String(err));
+      setReplyBody(prev => (prev ? prev : text));
     } finally {
-      setSending(false);
+      setReplySending(false);
     }
   };
 
-  const receiptSummary = receipts
-    .filter(r => r.id === lastSentId.current)
-    .map(r => {
-      const label = r.phase === 'sent' ? '发送' : '送达';
-      const detail =
-        r.phase === 'sent'
-          ? r.resultCode === -1
-            ? '成功'
-            : `失败 (${r.resultCode})`
-          : r.resultCode !== -1
-            ? `报告失败 (${r.resultCode})`
-            : r.deliveryStatus === 0
-              ? '已送达'
-              : `已回报 (${r.deliveryStatus ?? -1})`;
-      return `${label} ${r.part + 1}/${r.parts}: ${detail}`;
-    })
-    .join('；');
+  const handleRetrySms = async (item: SmsMessage) => {
+    if (!activeHostId || !online || retryingId !== null || replySwitching) return;
+    const targetNumber = (item.number || activeThreadNumber).trim();
+    if (!targetNumber || !item.body.trim()) return;
+
+    const selectedProfile = profiles.find(p => p.id === replyProfileId) ?? null;
+    const itemProfile = item.localProfileId ? profiles.find(p => p.id === item.localProfileId) ?? null : null;
+    const effectiveProfile =
+      selectedProfile?.active ? selectedProfile : itemProfile?.active ? itemProfile : null;
+
+    if (profiles.length > 0 && !effectiveProfile) {
+      setReplyFeedback('当前选定的发信卡未激活，请先选择或切换到激活卡后再重发');
+      return;
+    }
+
+    setRetryingId(item.id);
+    setReplyFeedback('');
+    try {
+      let wireBody = item.body;
+      if (!isEncryptedBody(wireBody) && outgoingE2eePub) {
+        wireBody = await encryptWithPublicKey(outgoingE2eePub, wireBody);
+      }
+      const args: { number: string; body: string; profileId?: string } = {
+        number: targetNumber,
+        body: wireBody,
+      };
+      if (effectiveProfile) args.profileId = effectiveProfile.id;
+      const res = await requestHost(activeHostId, { op: 'send', args });
+      if (res.data?.message) {
+        upsertMessageIntoState(res.data.message);
+      }
+      if (!res.ok && !seenCommandIdsRef.current.has(res.id)) {
+        setReplyFeedback(res.error || '重发失败');
+      }
+    } catch (err) {
+      setReplyFeedback(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  const handleComposeSend = async () => {
+    const target = composeNumber.trim();
+    const text = composeBody;
+    if (!activeHostId || !online || !target || !text.trim() || composeSending || composeSwitching) return;
+    setComposeSending(true);
+    setComposeFeedback('');
+    try {
+      let wireBody = text;
+      if (outgoingE2eePub) {
+        wireBody = await encryptWithPublicKey(outgoingE2eePub, text);
+      }
+      const args: { number: string; body: string; profileId?: string } = {
+        number: target,
+        body: wireBody,
+      };
+      if (composeProfileId) args.profileId = composeProfileId;
+      const res = await requestHost(activeHostId, { op: 'send', args });
+      if (res.data?.message) {
+        upsertMessageIntoState(res.data.message);
+      }
+      const persisted = res.ok || seenCommandIdsRef.current.has(res.id);
+      if (!persisted) {
+        setComposeFeedback(res.error || '发送失败');
+        return;
+      }
+      setComposeBody('');
+      updateQuery(next => {
+        next.delete('compose');
+        next.delete('to');
+        next.set('thread', target);
+      }, true);
+    } catch (err) {
+      setComposeFeedback(err instanceof Error ? err.message : String(err));
+    } finally {
+      setComposeSending(false);
+    }
+  };
 
   // --- Full-screen Conversation Page ---
   if (inThreadView) {
@@ -576,20 +671,48 @@ export function SmsPage() {
               const otpKey = `chat-otp-${item.id}`;
               const copyKey = `chat-body-${item.id}`;
               const isOut = item.type === 2;
+              const outStatus = resolveOutgoingStatus(item);
+              const isFailed = outStatus === 'failed';
               return (
                 <div
                   key={item.id}
                   className={`bubble ${isOut ? 'bubble--out' : 'bubble--in'} ${
-                    activeSmsId > 0 && item.id === activeSmsId ? 'bubble--current' : ''
-                  }`}
+                    isFailed ? 'bubble--failed' : ''
+                  } ${activeSmsId > 0 && item.id === activeSmsId ? 'bubble--current' : ''}`}
                 >
                   <div className="bubble__text" style={!view.decrypted ? { opacity: 0.78, fontStyle: 'italic' } : undefined}>
                     {view.text}
                   </div>
                   <div className="bubble__footer">
-                    <span className="bubble__meta row" style={{ gap: 4 }}>
-                      {view.encrypted && <Lock size={11} aria-label="端到端加密" />}
-                      {formatRelativeTime(item.date)} · {formatLocalTag(item)}
+                    <span className="bubble__meta">
+                      <span className="row" style={{ gap: 4 }}>
+                        {view.encrypted && <Lock size={11} aria-label="端到端加密" />}
+                        {formatRelativeTime(item.date)} · {formatLocalTag(item)}
+                      </span>
+                      {isOut && (
+                        <span className={`bubble__status bubble__status--${outStatus}`}>
+                          {outStatus === 'sending' && (
+                            <>
+                              <Loader2 size={11} className="spin" /> 发送中…
+                            </>
+                          )}
+                          {outStatus === 'sent' && (
+                            <>
+                              <Check size={11} /> 已发送
+                            </>
+                          )}
+                          {outStatus === 'delivered' && (
+                            <>
+                              <CheckCheck size={11} /> 已送达
+                            </>
+                          )}
+                          {outStatus === 'failed' && (
+                            <>
+                              <AlertCircle size={11} /> 发送失败
+                            </>
+                          )}
+                        </span>
+                      )}
                     </span>
                     <span className="row" style={{ gap: 6 }}>
                       {otp && (
@@ -614,6 +737,20 @@ export function SmsPage() {
                       )}
                     </span>
                   </div>
+                  {isFailed && (
+                    <div className="bubble__failure">
+                      <span className="bubble__error">{item.sendError || '发送失败'}</span>
+                      <button
+                        type="button"
+                        className="bubble__retry"
+                        disabled={!online || retryingId !== null || replySwitching}
+                        onClick={() => void handleRetrySms(item)}
+                      >
+                        <RotateCcw size={12} className={retryingId === item.id ? 'spin' : undefined} />
+                        {retryingId === item.id ? '重发中…' : '重发'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -652,36 +789,29 @@ export function SmsPage() {
                 maxLength={2000}
                 placeholder={`发送至 ${activeThreadNumber}…`}
                 value={replyBody}
-                onChange={e => {
-                  setReplyBody(e.target.value);
-                  setReplyConfirm(false);
+                onChange={e => setReplyBody(e.target.value)}
+                onKeyDown={e => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    if (online && !replySending && !replySwitching && canReplySend && replyBody.trim()) {
+                      void handleReplySend();
+                    }
+                  }
                 }}
               />
               <button
                 type="button"
-                className={`btn btn--sm ${replyConfirm ? 'btn--pending' : ''}`}
+                className="btn btn--sm"
                 disabled={!online || replySending || replySwitching || !canReplySend || !replyBody.trim()}
-                onClick={() =>
-                  void sendSmsMessage({
-                    targetNumber: activeThreadNumber,
-                    text: replyBody,
-                    profileId: replyProfileId,
-                    confirm: replyConfirm,
-                    setConfirm: setReplyConfirm,
-                    setSending: setReplySending,
-                    setFeedback: setReplyFeedback,
-                    onSuccess: () => setReplyBody(''),
-                  })
-                }
+                onClick={() => void handleReplySend()}
               >
                 <Send size={15} />
-                {replySending ? '发送中' : replyConfirm ? '确认' : '发送'}
+                {replySending ? '发送中' : '发送'}
               </button>
             </div>
-            {(replyFeedback || receiptSummary) && (
-              <p className="muted" role="status" style={{ fontSize: 12 }}>
+            {replyFeedback && (
+              <p className="muted" role="alert" style={{ fontSize: 12, color: 'var(--danger)' }}>
                 {replyFeedback}
-                {receiptSummary ? ` · ${receiptSummary}` : ''}
               </p>
             )}
           </div>
@@ -732,10 +862,7 @@ export function SmsPage() {
               maxLength={21}
               placeholder="输入号码，可带 +"
               value={composeNumber}
-              onChange={e => {
-                setComposeNumber(e.target.value);
-                setComposeConfirm(false);
-              }}
+              onChange={e => setComposeNumber(e.target.value)}
             />
           </div>
           <div className="field">
@@ -747,15 +874,12 @@ export function SmsPage() {
               maxLength={2000}
               placeholder="输入短信正文"
               value={composeBody}
-              onChange={e => {
-                setComposeBody(e.target.value);
-                setComposeConfirm(false);
-              }}
+              onChange={e => setComposeBody(e.target.value)}
             />
           </div>
           <button
             type="button"
-            className={`btn btn--full ${composeConfirm ? 'btn--pending' : ''}`}
+            className="btn btn--full"
             disabled={
               !online ||
               composeSending ||
@@ -764,38 +888,14 @@ export function SmsPage() {
               !canComposeSend ||
               !composeBody.trim()
             }
-            onClick={() =>
-              void sendSmsMessage({
-                targetNumber: composeNumber,
-                text: composeBody,
-                profileId: composeProfileId,
-                confirm: composeConfirm,
-                setConfirm: setComposeConfirm,
-                setSending: setComposeSending,
-                setFeedback: setComposeFeedback,
-                onSuccess: () => {
-                  const target = composeNumber.trim();
-                  setComposeBody('');
-                  updateQuery(next => {
-                    next.delete('compose');
-                    next.delete('to');
-                    next.set('thread', target);
-                  }, true);
-                },
-              })
-            }
+            onClick={() => void handleComposeSend()}
           >
             <Send size={15} />
-            {composeSending
-              ? '提交中…'
-              : composeConfirm
-                ? `再次点击确认发送至 ${composeNumber.trim()}`
-                : '发送短信'}
+            {composeSending ? '发送中…' : '发送短信'}
           </button>
-          {(composeFeedback || receiptSummary) && (
-            <p className="muted" role="status" style={{ fontSize: 12.5 }}>
+          {composeFeedback && (
+            <p className="muted" role="alert" style={{ fontSize: 12.5, color: 'var(--danger)' }}>
               {composeFeedback}
-              {receiptSummary ? ` · ${receiptSummary}` : ''}
             </p>
           )}
         </div>
@@ -850,6 +950,8 @@ export function SmsPage() {
           </button>
         </div>
       </header>
+
+      <HostChipStrip hosts={hosts} activeHostId={activeHostId} onSelect={handleSelectHost} />
 
       {searchOpen && (
         <form
@@ -956,11 +1058,19 @@ export function SmsPage() {
                     )}
                     {t.count > 1 && <span className="pill">{t.count}</span>}
                   </span>
-                  <span className="feed-row__time">{formatRelativeTime(m.date)}</span>
+                  <span className="feed-row__meta">
+                    {m.type === 2 && m.sendStatus === 'failed' && (
+                      <span className="pill pill--danger">发送失败</span>
+                    )}
+                    {m.type === 2 && m.sendStatus === 'sending' && (
+                      <span className="pill pill--warn">发送中…</span>
+                    )}
+                    <span className="feed-row__time">{formatRelativeTime(m.date)}</span>
+                  </span>
                 </div>
                 <div className="sms-preview-row">
                   <p className="sms-preview-clamp" style={!view.decrypted ? { opacity: 0.78, fontStyle: 'italic' } : undefined}>
-                    {m.type === 2 ? '我：' : ''}
+                    {m.type === 2 ? '你：' : ''}
                     {view.text}
                   </p>
                   {otp && (

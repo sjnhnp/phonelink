@@ -5,6 +5,7 @@ import { useClient } from '../lib/client';
 import { useContacts } from '../lib/contacts';
 import { formatRelativeTime } from '../lib/format';
 import type { CallRecord } from '../lib/types';
+import { HostChipStrip } from '../components/HostChipStrip';
 
 const QUERY_STORAGE_KEY = 'phonelink:calls-query:v1';
 
@@ -25,7 +26,7 @@ function formatLocalCallTag(c: CallRecord): string {
 
 export function CallsPage() {
   const navigate = useNavigate();
-  const { activeHost, activeHostId, apiFetch } = useClient();
+  const { hosts, activeHost, activeHostId, setActiveHostId, apiFetch } = useClient();
   const { getContactName } = useContacts();
   const [searchParams, setSearchParams] = useSearchParams();
   const [filterOpen, setFilterOpen] = useState(false);
@@ -51,15 +52,38 @@ export function CallsPage() {
   const profiles = useMemo(() => (activeHost?.profiles ?? []).filter(p => !p.hidden), [activeHost?.profiles]);
   const activeProfileLabel = profiles.find(p => p.id === appliedProfile)?.label || appliedProfile;
 
-  const setProfileFilter = (profileId: string) => {
-    const next = new URLSearchParams(searchParams);
-    if (profileId) next.set('profile', profileId);
-    else next.delete('profile');
-    setSearchParams(next);
-    try {
-      if (next.toString()) localStorage.setItem(QUERY_STORAGE_KEY, next.toString());
-      else localStorage.removeItem(QUERY_STORAGE_KEY);
-    } catch {}
+  const setProfileFilter = useCallback(
+    (profileId: string, replace = false) => {
+      const next = new URLSearchParams(searchParams);
+      if (profileId) next.set('profile', profileId);
+      else next.delete('profile');
+      setSearchParams(next, { replace });
+      try {
+        if (next.toString()) localStorage.setItem(QUERY_STORAGE_KEY, next.toString());
+        else localStorage.removeItem(QUERY_STORAGE_KEY);
+      } catch {}
+    },
+    [searchParams, setSearchParams]
+  );
+
+  // Automatically clear ?profile= when it does not belong to the active host
+  useEffect(() => {
+    if (!activeHost || !appliedProfile) return;
+    if (!profiles.some(p => p.id === appliedProfile)) {
+      setProfileFilter('', true);
+    }
+  }, [activeHost, appliedProfile, profiles, setProfileFilter]);
+
+  const handleSelectHost = (nextHostId: string) => {
+    if (nextHostId === activeHostId) return;
+    setActiveHostId(nextHostId);
+    if (appliedProfile) {
+      const nextHost = hosts.find(h => h.id === nextHostId);
+      const nextProfiles = nextHost?.profiles ?? [];
+      if (!nextProfiles.some(p => p.id === appliedProfile)) {
+        setProfileFilter('', true);
+      }
+    }
   };
 
   const load = useCallback(
@@ -130,6 +154,8 @@ export function CallsPage() {
           </button>
         </div>
       </header>
+
+      <HostChipStrip hosts={hosts} activeHostId={activeHostId} onSelect={handleSelectHost} />
 
       {filterOpen && (
         <div className="search-drawer">

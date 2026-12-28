@@ -25,6 +25,9 @@ public class IncomingCallActivity extends Activity {
     private static final String EXTRA_DETAIL = "detail";
 
     private String hostId;
+    private TextView numView;
+    private TextView rawNumView;
+    private TextView subView;
     private boolean receiverRegistered = false;
 
     private final BroadcastReceiver callEndedReceiver = new BroadcastReceiver() {
@@ -56,7 +59,8 @@ public class IncomingCallActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         enableLockScreenDisplay();
-        bindUi(getIntent());
+        buildUi();
+        updateUi(getIntent());
         registerEndReceiver();
     }
 
@@ -64,7 +68,7 @@ public class IncomingCallActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        bindUi(intent);
+        updateUi(intent);
     }
 
     @Override
@@ -91,14 +95,7 @@ public class IncomingCallActivity extends Activity {
         );
     }
 
-    private void bindUi(Intent intent) {
-        hostId = intent.getStringExtra(EXTRA_HOST_ID);
-        String hostName = intent.getStringExtra(EXTRA_HOST_NAME);
-        String number = intent.getStringExtra(EXTRA_NUMBER);
-        String contactName = intent.getStringExtra(EXTRA_CONTACT_NAME);
-        String detail = intent.getStringExtra(EXTRA_DETAIL);
-        boolean hasContact = contactName != null && !contactName.trim().isEmpty();
-
+    private void buildUi() {
         int pad = dp(28);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -113,8 +110,8 @@ public class IncomingCallActivity extends Activity {
         tag.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(tag);
 
-        TextView numView = new TextView(this);
-        numView.setText(hasContact ? contactName.trim() : ((number == null || number.isEmpty()) ? "未知号码" : number));
+        numView = new TextView(this);
+        numView.setText("未知号码");
         numView.setTextColor(Color.WHITE);
         numView.setTextSize(34);
         numView.setTypeface(Typeface.DEFAULT_BOLD);
@@ -125,22 +122,18 @@ public class IncomingCallActivity extends Activity {
         numLp.topMargin = dp(20);
         root.addView(numView, numLp);
 
-        if (hasContact && number != null && !number.isEmpty()) {
-            TextView rawNumView = new TextView(this);
-            rawNumView.setText(number);
-            rawNumView.setTextColor(Color.parseColor("#E2E8F0"));
-            rawNumView.setTextSize(19);
-            rawNumView.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams rawLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            );
-            rawLp.topMargin = dp(8);
-            root.addView(rawNumView, rawLp);
-        }
+        rawNumView = new TextView(this);
+        rawNumView.setTextColor(Color.parseColor("#E2E8F0"));
+        rawNumView.setTextSize(19);
+        rawNumView.setGravity(Gravity.CENTER);
+        rawNumView.setVisibility(android.view.View.GONE);
+        LinearLayout.LayoutParams rawLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        rawLp.topMargin = dp(8);
+        root.addView(rawNumView, rawLp);
 
-        TextView subView = new TextView(this);
-        String lineInfo = (hostName != null && !hostName.isEmpty() ? hostName : hostId);
-        subView.setText(detail != null && !detail.isEmpty() ? (lineInfo + " · " + detail) : ("线路：" + lineInfo));
+        subView = new TextView(this);
         subView.setTextColor(Color.parseColor("#CBD5E1"));
         subView.setTextSize(16);
         subView.setGravity(Gravity.CENTER);
@@ -206,6 +199,34 @@ public class IncomingCallActivity extends Activity {
 
         root.addView(actions, actionsLp);
         setContentView(root);
+    }
+
+    private void updateUi(Intent intent) {
+        if (intent == null) return;
+        hostId = intent.getStringExtra(EXTRA_HOST_ID);
+        String hostName = intent.getStringExtra(EXTRA_HOST_NAME);
+        String number = intent.getStringExtra(EXTRA_NUMBER);
+        String contactName = intent.getStringExtra(EXTRA_CONTACT_NAME);
+        String detail = intent.getStringExtra(EXTRA_DETAIL);
+        String cleanNumber = number == null ? "" : number.trim();
+        String cleanContact = contactName == null ? "" : contactName.trim();
+        boolean hasContact = !cleanContact.isEmpty();
+
+        if (numView != null) {
+            numView.setText(hasContact ? cleanContact : (cleanNumber.isEmpty() ? "未知号码" : cleanNumber));
+        }
+        if (rawNumView != null) {
+            if (hasContact && !cleanNumber.isEmpty()) {
+                rawNumView.setText(cleanNumber);
+                rawNumView.setVisibility(android.view.View.VISIBLE);
+            } else {
+                rawNumView.setVisibility(android.view.View.GONE);
+            }
+        }
+        if (subView != null) {
+            String lineInfo = (hostName != null && !hostName.isEmpty() ? hostName : hostId);
+            subView.setText(detail != null && !detail.isEmpty() ? (lineInfo + " · " + detail) : ("线路：" + lineInfo));
+        }
     }
 
     private void openAnswerScreen() {

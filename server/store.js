@@ -5,6 +5,32 @@ import { isEncryptedBody } from './e2ee.js';
 
 const BROADCAST_PROVIDER_MERGE_WINDOW_MS = 5 * 60 * 1000;
 const BROADCAST_DUPLICATE_WINDOW_MS = 15 * 1000;
+const OUTGOING_PROVIDER_MERGE_WINDOW_MS = 15 * 60 * 1000;
+const ORPHAN_SENDING_STALE_MS = 2 * 60 * 1000;
+
+export function formatSmsResultError(resultCode, explicitError = '') {
+  if (typeof explicitError === 'string' && explicitError.trim()) {
+    return explicitError.trim();
+  }
+  switch (resultCode) {
+    case -1:
+      return '';
+    case 0:
+      return '托管机系统拦截或取消发送';
+    case 1:
+      return '运营商或系统发送失败(错误码1)';
+    case 2:
+      return '蜂窝射频已关闭';
+    case 3:
+      return 'PDU无效';
+    case 4:
+      return '当前无蜂窝服务';
+    case 5:
+      return '发送频率超限';
+    default:
+      return `发送失败(错误码${resultCode})`;
+  }
+}
 
 export function normalizePhoneNumber(raw) {
   if (typeof raw !== 'string') return '';
@@ -39,8 +65,12 @@ function formatSmsRow(r) {
   try {
     parsed = JSON.parse(r.data);
   } catch {}
+  const { sentParts: _sentParts, deliveredParts: _deliveredParts, ...restParsed } = parsed;
+  const sendStatus = typeof r.send_status === 'string' ? r.send_status : (restParsed.sendStatus || '');
+  const sendError = typeof r.send_error === 'string' ? r.send_error : (restParsed.sendError || '');
+  const commandId = typeof r.command_id === 'string' ? r.command_id : (restParsed.commandId || '');
   return {
-    ...parsed,
+    ...restParsed,
     id: r.id,
     deviceSmsId: r.device_sms_id ?? null,
     number: r.number,
@@ -48,10 +78,20 @@ function formatSmsRow(r) {
     date: r.date,
     type: r.type,
     subscriptionId: r.subscription_id,
-    localNumber: r.local_number || parsed.localNumber || '',
-    localIccid: r.local_iccid || parsed.localIccid || '',
-    localLabel: r.local_label || parsed.localLabel || '',
-    localProfileId: r.local_profile_id || parsed.localProfileId || '',
+    localNumber: r.local_number || restParsed.localNumber || '',
+    localIccid: r.local_iccid || restParsed.localIccid || '',
+    localLabel: r.local_label || restParsed.localLabel || '',
+    localProfileId: r.local_profile_id || restParsed.localProfileId || '',
+    sendStatus,
+    sendError,
+    commandId,
+    ...(r.type === 2
+      ? {
+          partsTotal: Number.isInteger(r.parts_total) && r.parts_total > 0 ? r.parts_total : 1,
+          partsSent: Number.isInteger(r.parts_sent) && r.parts_sent >= 0 ? r.parts_sent : 0,
+          partsDelivered: Number.isInteger(r.parts_delivered) && r.parts_delivered >= 0 ? r.parts_delivered : 0,
+        }
+      : {}),
   };
 }
 
@@ -92,6 +132,12 @@ export function createStore(dbPath) {
       local_iccid TEXT NOT NULL DEFAULT '',
       local_label TEXT NOT NULL DEFAULT '',
       local_profile_id TEXT NOT NULL DEFAULT '',
+      send_status TEXT NOT NULL DEFAULT '',
+      send_error TEXT NOT NULL DEFAULT '',
+      command_id TEXT NOT NULL DEFAULT '',
+      parts_total INTEGER NOT NULL DEFAULT 1,
+      parts_sent INTEGER NOT NULL DEFAULT 0,
+      parts_delivered INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (host_id, id)
     );
     CREATE INDEX IF NOT EXISTS idx_sms_host_id ON sms(host_id, id DESC);
@@ -161,6 +207,12 @@ export function createStore(dbPath) {
   ensureColumn('sms', 'local_iccid', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('sms', 'local_label', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('sms', 'local_profile_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('sms', 'send_status', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('sms', 'send_error', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('sms', 'command_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('sms', 'parts_total', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('sms', 'parts_sent', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('sms', 'parts_delivered', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('calls', 'subscription_id', 'INTEGER');
   ensureColumn('calls', 'local_number', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('calls', 'local_iccid', "TEXT NOT NULL DEFAULT ''");
@@ -207,10 +259,56 @@ export function createStore(dbPath) {
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_sms_host_device_id ON sms(host_id, device_sms_id);
     CREATE INDEX IF NOT EXISTS idx_sms_host_type_date ON sms(host_id, type, date DESC);
+    CREATE INDEX IF NOT EXISTS idx_sms_host_command_id ON sms(host_id, command_id);
     CREATE INDEX IF NOT EXISTS idx_sms_host_local_profile ON sms(host_id, local_profile_id);
     CREATE INDEX IF NOT EXISTS idx_sms_host_local_number ON sms(host_id, local_number);
     CREATE INDEX IF NOT EXISTS idx_calls_host_local_profile ON calls(host_id, local_profile_id);
   `);
+
+  // Converge stale (>2min) outgoing SMS stuck in 'sending' across restarts to 'failed'
+  const orphanCutoff = Date.now() - ORPHAN_SENDING_STALE_MS;
+  const orphanRows = db
+    .prepare(
+      `SELECT * FROM sms
+       WHERE type = 2 AND send_status = 'sending' AND date < ?`
+    )
+    .all(orphanCutoff);
+  if (orphanRows.length > 0) {
+    const orphanErr = '服务重启前未收到托管机发送回执';
+    const patchOrphan = db.prepare(
+      `UPDATE sms
+       SET send_status = 'failed', send_error = ?, data = ?
+       WHERE host_id = ? AND id = ?`
+    );
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of orphanRows) {
+        let parsed = {};
+        try {
+          parsed = JSON.parse(row.data);
+        } catch {}
+        const nextData = { ...parsed, sendStatus: 'failed', sendError: orphanErr };
+        patchOrphan.run(orphanErr, JSON.stringify(nextData), row.host_id, row.id);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function allocateSmsId(hostId) {
+    const maxRow = db.prepare('SELECT COALESCE(MAX(id), 0) AS maxId FROM sms WHERE host_id = ?').get(hostId);
+    const seqRow = db.prepare('SELECT value FROM meta WHERE host_id = ? AND key = ?').get(hostId, 'smsServerSeq');
+    const metaSeq = Number(seqRow?.value ?? 0);
+    const nextServerId = Math.max(maxRow?.maxId || 0, Number.isSafeInteger(metaSeq) ? metaSeq : 0) + 1;
+    db.prepare('INSERT OR REPLACE INTO meta(host_id, key, value) VALUES(?, ?, ?)').run(
+      hostId,
+      'smsServerSeq',
+      String(nextServerId)
+    );
+    return nextServerId;
+  }
 
   const activeCalls = new Map();
   for (const row of db.prepare('SELECT id, host_id FROM calls WHERE ended_at IS NULL ORDER BY id DESC').all()) {
@@ -292,6 +390,286 @@ export function createStore(dbPath) {
     },
 
     // --- SMS ---
+    createOutgoingSms(hostId, row, attribution = null) {
+      if (
+        !row ||
+        typeof row.commandId !== 'string' ||
+        !row.commandId ||
+        typeof row.number !== 'string' ||
+        typeof row.body !== 'string'
+      ) {
+        throw new Error('无效外发短信参数');
+      }
+      const date = Number.isSafeInteger(row.date) && row.date >= 0 ? row.date : Date.now();
+      const subscriptionId = Number.isInteger(row.subscriptionId) ? row.subscriptionId : -1;
+      const partsTotal = Number.isInteger(row.partsTotal) && row.partsTotal > 0 ? row.partsTotal : 1;
+      const normNumber = normalizePhoneNumber(row.number);
+      const localNumber = attribution?.localNumber || row.localNumber || '';
+      const localIccid = attribution?.localIccid || row.localIccid || '';
+      const localLabel = attribution?.localLabel || row.localLabel || '';
+      const localProfileId = attribution?.localProfileId || row.localProfileId || '';
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const nextServerId = allocateSmsId(hostId);
+        const payload = {
+          id: nextServerId,
+          deviceSmsId: null,
+          number: row.number,
+          body: row.body,
+          date,
+          type: 2,
+          subscriptionId,
+          source: 'outgoing',
+          localNumber,
+          localIccid,
+          localLabel,
+          localProfileId,
+          sendStatus: 'sending',
+          sendError: '',
+          commandId: row.commandId,
+          partsTotal,
+          partsSent: 0,
+          partsDelivered: 0,
+          sentParts: [],
+          deliveredParts: [],
+        };
+        db.prepare(
+          `INSERT INTO sms(
+             host_id, id, device_sms_id, number, norm_number, body, date, type,
+             subscription_id, notified, source, data,
+             local_number, local_iccid, local_label, local_profile_id,
+             send_status, send_error, command_id, parts_total, parts_sent, parts_delivered
+           )
+           VALUES(?, ?, NULL, ?, ?, ?, ?, 2, ?, 1, 'outgoing', ?, ?, ?, ?, ?, 'sending', '', ?, ?, 0, 0)`
+        ).run(
+          hostId,
+          nextServerId,
+          row.number,
+          normNumber,
+          row.body,
+          date,
+          subscriptionId,
+          JSON.stringify(payload),
+          localNumber,
+          localIccid,
+          localLabel,
+          localProfileId,
+          row.commandId,
+          partsTotal
+        );
+        const inserted = db.prepare('SELECT * FROM sms WHERE host_id = ? AND id = ?').get(hostId, nextServerId);
+        db.exec('COMMIT');
+        return formatSmsRow(inserted);
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+
+    updateOutgoingSmsAfterDispatch(hostId, commandId, { partsTotal, subscriptionId, attribution } = {}) {
+      if (!commandId) return null;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const row = db
+          .prepare('SELECT * FROM sms WHERE host_id = ? AND command_id = ? ORDER BY id DESC LIMIT 1')
+          .get(hostId, commandId);
+        if (!row) {
+          db.exec('COMMIT');
+          return null;
+        }
+        let parsed = {};
+        try {
+          parsed = JSON.parse(row.data);
+        } catch {}
+        const sentParts = new Set(Array.isArray(parsed.sentParts) ? parsed.sentParts.filter(Number.isInteger) : []);
+        const deliveredParts = new Set(Array.isArray(parsed.deliveredParts) ? parsed.deliveredParts.filter(Number.isInteger) : []);
+        const nextPartsTotal = Math.max(
+          row.parts_total || 1,
+          Number.isInteger(partsTotal) && partsTotal > 0 ? partsTotal : 1
+        );
+        const nextSubId = row.subscription_id > 0 ? row.subscription_id : (Number.isInteger(subscriptionId) && subscriptionId > 0 ? subscriptionId : row.subscription_id);
+        const hasAttr = Boolean(row.local_profile_id || row.local_number || row.local_iccid);
+        const nextLocalNumber = hasAttr ? row.local_number : (attribution?.localNumber || '');
+        const nextLocalIccid = hasAttr ? row.local_iccid : (attribution?.localIccid || '');
+        const nextLocalLabel = hasAttr ? row.local_label : (attribution?.localLabel || '');
+        const nextLocalProfileId = hasAttr ? row.local_profile_id : (attribution?.localProfileId || '');
+
+        let nextSendStatus = row.send_status || 'sending';
+        let nextSendError = row.send_error || '';
+        if (nextSendStatus === 'sending') {
+          if (deliveredParts.size >= nextPartsTotal) {
+            nextSendStatus = 'delivered';
+            nextSendError = '';
+          } else if (sentParts.size >= nextPartsTotal) {
+            nextSendStatus = 'sent';
+            nextSendError = '';
+          }
+        }
+
+        const nextData = {
+          ...parsed,
+          subscriptionId: nextSubId,
+          localNumber: nextLocalNumber,
+          localIccid: nextLocalIccid,
+          localLabel: nextLocalLabel,
+          localProfileId: nextLocalProfileId,
+          sendStatus: nextSendStatus,
+          sendError: nextSendError,
+          commandId: row.command_id,
+          partsTotal: nextPartsTotal,
+          partsSent: sentParts.size,
+          partsDelivered: deliveredParts.size,
+          sentParts: [...sentParts],
+          deliveredParts: [...deliveredParts],
+        };
+        db.prepare(
+          `UPDATE sms
+           SET subscription_id = ?, local_number = ?, local_iccid = ?, local_label = ?, local_profile_id = ?,
+               send_status = ?, send_error = ?, parts_total = ?, parts_sent = ?, parts_delivered = ?, data = ?
+           WHERE host_id = ? AND id = ?`
+        ).run(
+          nextSubId,
+          nextLocalNumber,
+          nextLocalIccid,
+          nextLocalLabel,
+          nextLocalProfileId,
+          nextSendStatus,
+          nextSendError,
+          nextPartsTotal,
+          sentParts.size,
+          deliveredParts.size,
+          JSON.stringify(nextData),
+          hostId,
+          row.id
+        );
+        const updated = db.prepare('SELECT * FROM sms WHERE host_id = ? AND id = ?').get(hostId, row.id);
+        db.exec('COMMIT');
+        return formatSmsRow(updated);
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+
+    markOutgoingSmsFailed(hostId, commandId, errorMessage, { onlyIfSending = false } = {}) {
+      if (!commandId) return null;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const row = db
+          .prepare('SELECT * FROM sms WHERE host_id = ? AND command_id = ? ORDER BY id DESC LIMIT 1')
+          .get(hostId, commandId);
+        if (!row || (onlyIfSending && row.send_status !== 'sending')) {
+          db.exec('COMMIT');
+          return null;
+        }
+        let parsed = {};
+        try {
+          parsed = JSON.parse(row.data);
+        } catch {}
+        const errText = typeof errorMessage === 'string' && errorMessage.trim() ? errorMessage.trim() : '发送失败';
+        const nextData = {
+          ...parsed,
+          sendStatus: 'failed',
+          sendError: errText,
+          commandId: row.command_id,
+        };
+        db.prepare(
+          `UPDATE sms
+           SET send_status = 'failed', send_error = ?, data = ?
+           WHERE host_id = ? AND id = ?`
+        ).run(errText, JSON.stringify(nextData), hostId, row.id);
+        const updated = db.prepare('SELECT * FROM sms WHERE host_id = ? AND id = ?').get(hostId, row.id);
+        db.exec('COMMIT');
+        return formatSmsRow(updated);
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+
+    applySmsStatusReceipt(hostId, receipt) {
+      if (!receipt || typeof receipt.id !== 'string' || !receipt.id) return null;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const row = db
+          .prepare('SELECT * FROM sms WHERE host_id = ? AND command_id = ? ORDER BY id DESC LIMIT 1')
+          .get(hostId, receipt.id);
+        if (!row) {
+          db.exec('COMMIT');
+          return null;
+        }
+        let parsed = {};
+        try {
+          parsed = JSON.parse(row.data);
+        } catch {}
+        const sentParts = new Set(Array.isArray(parsed.sentParts) ? parsed.sentParts.filter(Number.isInteger) : []);
+        const deliveredParts = new Set(Array.isArray(parsed.deliveredParts) ? parsed.deliveredParts.filter(Number.isInteger) : []);
+        const part = Number.isInteger(receipt.part) && receipt.part >= 0 ? receipt.part : 0;
+        const receiptParts = Number.isInteger(receipt.parts) && receipt.parts > 0 ? receipt.parts : 1;
+        const nextPartsTotal = Math.max(row.parts_total || 1, receiptParts);
+
+        let nextSendStatus = row.send_status || 'sending';
+        let nextSendError = row.send_error || '';
+
+        if (receipt.phase === 'sent') {
+          if (receipt.resultCode !== -1) {
+            nextSendStatus = 'failed';
+            nextSendError = formatSmsResultError(receipt.resultCode, receipt.error);
+          } else {
+            sentParts.add(part);
+            if (nextSendStatus !== 'failed' && nextSendStatus !== 'delivered' && sentParts.size >= nextPartsTotal) {
+              nextSendStatus = 'sent';
+              nextSendError = '';
+            }
+          }
+        } else if (receipt.phase === 'delivered') {
+          const deliveryOk =
+            receipt.resultCode === -1 &&
+            (receipt.deliveryStatus === undefined || receipt.deliveryStatus === null || receipt.deliveryStatus <= 0);
+          if (deliveryOk) {
+            deliveredParts.add(part);
+            if (nextSendStatus !== 'failed' && deliveredParts.size >= nextPartsTotal) {
+              nextSendStatus = 'delivered';
+              nextSendError = '';
+            }
+          }
+        }
+
+        const nextData = {
+          ...parsed,
+          sendStatus: nextSendStatus,
+          sendError: nextSendError,
+          commandId: row.command_id,
+          partsTotal: nextPartsTotal,
+          partsSent: sentParts.size,
+          partsDelivered: deliveredParts.size,
+          sentParts: [...sentParts],
+          deliveredParts: [...deliveredParts],
+        };
+        db.prepare(
+          `UPDATE sms
+           SET send_status = ?, send_error = ?, parts_total = ?, parts_sent = ?, parts_delivered = ?, data = ?
+           WHERE host_id = ? AND id = ?`
+        ).run(
+          nextSendStatus,
+          nextSendError,
+          nextPartsTotal,
+          sentParts.size,
+          deliveredParts.size,
+          JSON.stringify(nextData),
+          hostId,
+          row.id
+        );
+        const updated = db.prepare('SELECT * FROM sms WHERE host_id = ? AND id = ?').get(hostId, row.id);
+        db.exec('COMMIT');
+        return { message: formatSmsRow(updated) };
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+
     upsertSms(hostId, row, attribution = null) {
       if (
         !row ||
@@ -353,11 +731,11 @@ export function createStore(dbPath) {
               isNewIncoming = true;
             }
             db.exec('COMMIT');
-            return { isNewIncoming, message: formatSmsRow(exact) };
+            return { isNewIncoming, isNewOutgoing: false, isUpdated: false, message: formatSmsRow(exact) };
           }
         }
 
-        // 2. Cross-source merge: Provider incoming row matching an earlier broadcast-only row (backfill device_sms_id)
+        // 2a. Cross-source merge: Provider incoming row matching an earlier broadcast-only row (backfill device_sms_id)
         if (type === 1 && deviceSmsId !== null) {
           const broadcastCandidates = encryptedIncoming
             ? db
@@ -437,8 +815,111 @@ export function createStore(dbPath) {
               hostId,
               match.id
             );
+            const updated = db.prepare('SELECT * FROM sms WHERE host_id = ? AND id = ?').get(hostId, match.id);
             db.exec('COMMIT');
-            return { isNewIncoming, message: mergedPayload };
+            return { isNewIncoming, isNewOutgoing: false, isUpdated: false, message: formatSmsRow(updated) };
+          }
+        }
+
+        // 2b. Cross-source merge: Provider outgoing row (type=2) matching an earlier server-created outgoing row (backfill device_sms_id & recover status)
+        if (type === 2 && deviceSmsId !== null) {
+          const outgoingCandidates = encryptedIncoming
+            ? db
+                .prepare(
+                  `SELECT * FROM sms
+                   WHERE host_id = ? AND type = 2 AND device_sms_id IS NULL
+                     AND ABS(date - ?) <= ?
+                   ORDER BY CASE WHEN send_status = 'failed' THEN 1 ELSE 0 END ASC, ABS(date - ?) ASC, id DESC
+                   LIMIT 10`
+                )
+                .all(hostId, row.date, OUTGOING_PROVIDER_MERGE_WINDOW_MS, row.date)
+            : db
+                .prepare(
+                  `SELECT * FROM sms
+                   WHERE host_id = ? AND type = 2 AND device_sms_id IS NULL
+                     AND body = ? AND ABS(date - ?) <= ?
+                   ORDER BY CASE WHEN send_status = 'failed' THEN 1 ELSE 0 END ASC, ABS(date - ?) ASC, id DESC
+                   LIMIT 10`
+                )
+                .all(hostId, row.body, row.date, OUTGOING_PROVIDER_MERGE_WINDOW_MS, row.date);
+          const match = outgoingCandidates.find(
+            c =>
+              encBodyMatch(c.body, row.body) &&
+              numbersMatch(c.number, row.number) &&
+              subsCompatible(c.subscription_id, subscriptionId)
+          );
+          if (match) {
+            const mergedSubId = match.subscription_id > 0 ? match.subscription_id : subscriptionId;
+            const hasExistingAttr = Boolean(match.local_profile_id || match.local_number || match.local_iccid);
+            const mergedLocalNumber = hasExistingAttr ? match.local_number : localNumber;
+            const mergedLocalIccid = hasExistingAttr ? match.local_iccid : localIccid;
+            const mergedLocalLabel = hasExistingAttr ? match.local_label : localLabel;
+            const mergedLocalProfileId = hasExistingAttr ? match.local_profile_id : localProfileId;
+            const mergedNumber = row.number || match.number;
+            const mergedNormNumber = normNumber || match.norm_number;
+            const mergedDate = row.date;
+            // For E2EE outgoing SMS, the initial in-flight row holds ciphertext encrypted for the host;
+            // the synced provider row holds ciphertext encrypted for the client's private key.
+            const mergedBody = encryptedIncoming && isEncryptedBody(match.body) ? row.body : match.body;
+
+            const prevStatus = match.send_status || '';
+            const nextSendStatus = prevStatus === 'delivered' || prevStatus === 'sent' ? prevStatus : 'sent';
+            const nextSendError = '';
+            const statusChanged = nextSendStatus !== prevStatus || (match.send_error || '') !== '' || mergedBody !== match.body;
+
+            let prevParsed = {};
+            try {
+              prevParsed = JSON.parse(match.data);
+            } catch {}
+            const mergedPayload = {
+              ...prevParsed,
+              ...row,
+              id: match.id,
+              deviceSmsId,
+              number: mergedNumber,
+              body: mergedBody,
+              date: mergedDate,
+              type: 2,
+              subscriptionId: mergedSubId,
+              source: 'both',
+              localNumber: mergedLocalNumber,
+              localIccid: mergedLocalIccid,
+              localLabel: mergedLocalLabel,
+              localProfileId: mergedLocalProfileId,
+              sendStatus: nextSendStatus,
+              sendError: nextSendError,
+              commandId: match.command_id || prevParsed.commandId || '',
+              partsTotal: match.parts_total || 1,
+              partsSent: match.parts_sent || 0,
+              partsDelivered: match.parts_delivered || 0,
+            };
+
+            db.prepare(
+              `UPDATE sms
+               SET device_sms_id = ?, number = ?, norm_number = ?, body = ?, date = ?, subscription_id = ?,
+                   source = 'both', send_status = ?, send_error = ?, data = ?,
+                   local_number = ?, local_iccid = ?, local_label = ?, local_profile_id = ?
+               WHERE host_id = ? AND id = ?`
+            ).run(
+              deviceSmsId,
+              mergedNumber,
+              mergedNormNumber,
+              mergedBody,
+              mergedDate,
+              mergedSubId,
+              nextSendStatus,
+              nextSendError,
+              JSON.stringify(mergedPayload),
+              mergedLocalNumber,
+              mergedLocalIccid,
+              mergedLocalLabel,
+              mergedLocalProfileId,
+              hostId,
+              match.id
+            );
+            const updated = db.prepare('SELECT * FROM sms WHERE host_id = ? AND id = ?').get(hostId, match.id);
+            db.exec('COMMIT');
+            return { isNewIncoming: false, isNewOutgoing: false, isUpdated: statusChanged, message: formatSmsRow(updated) };
           }
         }
 
@@ -478,7 +959,7 @@ export function createStore(dbPath) {
               providerMatch.id
             );
             db.exec('COMMIT');
-            return { isNewIncoming, message: formatSmsRow({ ...providerMatch, notified: 1 }) };
+            return { isNewIncoming, isNewOutgoing: false, isUpdated: false, message: formatSmsRow({ ...providerMatch, notified: 1 }) };
           }
 
           const dupBroadcastCandidates = db
@@ -499,22 +980,16 @@ export function createStore(dbPath) {
               db.prepare('UPDATE sms SET notified = 1 WHERE host_id = ? AND id = ?').run(hostId, dupBroadcast.id);
             }
             db.exec('COMMIT');
-            return { isNewIncoming, message: formatSmsRow({ ...dupBroadcast, notified: 1 }) };
+            return { isNewIncoming, isNewOutgoing: false, isUpdated: false, message: formatSmsRow({ ...dupBroadcast, notified: 1 }) };
           }
         }
 
         // 4. Allocate strictly monotonic per-host server ID and insert new SMS row
-        const maxRow = db.prepare('SELECT COALESCE(MAX(id), 0) AS maxId FROM sms WHERE host_id = ?').get(hostId);
-        const seqRow = db.prepare('SELECT value FROM meta WHERE host_id = ? AND key = ?').get(hostId, 'smsServerSeq');
-        const metaSeq = Number(seqRow?.value ?? 0);
-        const nextServerId = Math.max(maxRow?.maxId || 0, Number.isSafeInteger(metaSeq) ? metaSeq : 0) + 1;
-        db.prepare('INSERT OR REPLACE INTO meta(host_id, key, value) VALUES(?, ?, ?)').run(
-          hostId,
-          'smsServerSeq',
-          String(nextServerId)
-        );
+        const nextServerId = allocateSmsId(hostId);
 
         const isNewIncoming = type === 1;
+        const isNewOutgoing = type === 2;
+        const sendStatus = type === 2 ? 'sent' : '';
         const enriched = {
           ...row,
           id: nextServerId,
@@ -529,14 +1004,18 @@ export function createStore(dbPath) {
           localIccid,
           localLabel,
           localProfileId,
+          sendStatus,
+          sendError: '',
+          commandId: '',
         };
         db.prepare(
           `INSERT INTO sms(
              host_id, id, device_sms_id, number, norm_number, body, date, type,
              subscription_id, notified, source, data,
-             local_number, local_iccid, local_label, local_profile_id
+             local_number, local_iccid, local_label, local_profile_id,
+             send_status, send_error, command_id, parts_total, parts_sent, parts_delivered
            )
-           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 1, ?, 0)`
         ).run(
           hostId,
           nextServerId,
@@ -547,16 +1026,19 @@ export function createStore(dbPath) {
           row.date,
           type,
           subscriptionId,
-          isNewIncoming ? 1 : 0,
+          isNewIncoming || isNewOutgoing ? 1 : 0,
           incomingSource,
           JSON.stringify(enriched),
           localNumber,
           localIccid,
           localLabel,
-          localProfileId
+          localProfileId,
+          sendStatus,
+          isNewOutgoing ? 1 : 0
         );
+        const inserted = db.prepare('SELECT * FROM sms WHERE host_id = ? AND id = ?').get(hostId, nextServerId);
         db.exec('COMMIT');
-        return { isNewIncoming, message: enriched };
+        return { isNewIncoming, isNewOutgoing, isUpdated: false, message: formatSmsRow(inserted) };
       } catch (error) {
         db.exec('ROLLBACK');
         throw error;
@@ -565,15 +1047,9 @@ export function createStore(dbPath) {
 
     getSmsById(hostId, id) {
       const row = db
-        .prepare(
-          `SELECT id, device_sms_id AS deviceSmsId, number, body, date, type,
-                  subscription_id AS subscriptionId,
-                  local_number AS localNumber, local_iccid AS localIccid,
-                  local_label AS localLabel, local_profile_id AS localProfileId
-           FROM sms WHERE host_id = ? AND id = ?`
-        )
+        .prepare('SELECT * FROM sms WHERE host_id = ? AND id = ?')
         .get(hostId, Number(id));
-      return row ?? null;
+      return row ? formatSmsRow(row) : null;
     },
 
     listSms(hostId, { limit = 30, beforeId = 0, number = '', q = '', localProfileId = '', localNumber = '' } = {}) {
@@ -585,8 +1061,18 @@ export function createStore(dbPath) {
         params.push(beforeId);
       }
       if (number) {
-        conditions.push('number LIKE ?');
-        params.push(`%${number}%`);
+        const norm = normalizePhoneNumber(number);
+        if (norm && /^[0-9]+$/.test(norm)) {
+          const suffix = norm.length >= 10 ? norm.slice(-10) : norm.startsWith('86') && norm.length >= 7 ? norm.slice(2) : norm;
+          conditions.push('(number LIKE ? OR norm_number LIKE ?)');
+          params.push(`%${number}%`, `%${suffix}%`);
+        } else if (norm) {
+          conditions.push('(number LIKE ? OR norm_number LIKE ?)');
+          params.push(`%${number}%`, `%${norm}%`);
+        } else {
+          conditions.push('number LIKE ?');
+          params.push(`%${number}%`);
+        }
       }
       if (q) {
         conditions.push('(body LIKE ? OR number LIKE ? OR local_number LIKE ? OR local_label LIKE ?)');
@@ -604,7 +1090,8 @@ export function createStore(dbPath) {
       const rows = db
         .prepare(
           `SELECT id, device_sms_id, number, body, date, type, subscription_id, data,
-                  local_number, local_iccid, local_label, local_profile_id
+                  local_number, local_iccid, local_label, local_profile_id,
+                  send_status, send_error, command_id, parts_total, parts_sent, parts_delivered
            FROM sms
            WHERE ${conditions.join(' AND ')}
            ORDER BY id DESC
@@ -777,6 +1264,113 @@ export function createStore(dbPath) {
         }
       }
       return activeCalls.get(hostId) ?? null;
+    },
+
+    /**
+     * Backfill missing caller/callee numbers ONLY on calls rows whose number is currently empty ('').
+     * Matches Android CallLog entries by direction (1/3/5/6 -> incoming, 2 -> outgoing) and timestamp within 10s.
+     * Never overwrites any existing non-empty number.
+     */
+    backfillCallNumbers(hostId, entries) {
+      if (!Array.isArray(entries) || entries.length === 0) return 0;
+      const CALL_LOG_WINDOW_MS = 10_000;
+      const parsedEntries = [];
+      for (const raw of entries) {
+        if (!raw || typeof raw !== 'object') continue;
+        const num = typeof raw.number === 'string' ? raw.number.trim() : '';
+        if (!num || num.length > 128 || num.startsWith('-')) continue;
+        const date = Number(raw.date);
+        if (!Number.isSafeInteger(date) || date <= 0) continue;
+        const type = Number(raw.type);
+        let direction = null;
+        if (type === 1 || type === 3 || type === 5 || type === 6) direction = 'incoming';
+        else if (type === 2) direction = 'outgoing';
+        else continue;
+        const subId = Number.isInteger(raw.subscriptionId) && raw.subscriptionId > 0 ? raw.subscriptionId : null;
+        parsedEntries.push({ number: num, direction, date, subscriptionId: subId });
+      }
+      if (parsedEntries.length === 0) return 0;
+
+      const candidates = db
+        .prepare(
+          `SELECT id, direction, started_at AS startedAt, subscription_id AS subscriptionId
+           FROM calls
+           WHERE host_id = ? AND number = ''
+           ORDER BY id DESC
+           LIMIT 50`
+        )
+        .all(hostId);
+      if (candidates.length === 0) return 0;
+
+      // Exclude call_log entries already accounted for by an existing numbered call row within the window
+      const minDate = Math.min(...parsedEntries.map(e => e.date)) - CALL_LOG_WINDOW_MS;
+      const maxDate = Math.max(...parsedEntries.map(e => e.date)) + CALL_LOG_WINDOW_MS;
+      const existingNumbered = db
+        .prepare(
+          `SELECT id, number, direction, started_at AS startedAt, subscription_id AS subscriptionId
+           FROM calls
+           WHERE host_id = ? AND number != '' AND started_at BETWEEN ? AND ?`
+        )
+        .all(hostId, minDate, maxDate);
+
+      const usedEntryIndices = new Set();
+      for (const existing of existingNumbered) {
+        let bestIdx = -1;
+        let bestDelta = Infinity;
+        for (let i = 0; i < parsedEntries.length; i++) {
+          if (usedEntryIndices.has(i)) continue;
+          const entry = parsedEntries[i];
+          if (entry.direction !== existing.direction) continue;
+          if (!numbersMatch(existing.number, entry.number)) continue;
+          if (existing.subscriptionId > 0 && entry.subscriptionId > 0 && existing.subscriptionId !== entry.subscriptionId) {
+            continue;
+          }
+          const delta = Math.abs(existing.startedAt - entry.date);
+          if (delta <= CALL_LOG_WINDOW_MS && delta < bestDelta) {
+            bestDelta = delta;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx >= 0) usedEntryIndices.add(bestIdx);
+      }
+
+      const updateStmt = db.prepare(
+        `UPDATE calls
+         SET number = ?
+         WHERE host_id = ? AND id = ? AND number = ''`
+      );
+      let updated = 0;
+
+      for (const row of candidates) {
+        let bestIdx = -1;
+        let bestDelta = Infinity;
+        let ambiguous = false;
+        for (let i = 0; i < parsedEntries.length; i++) {
+          if (usedEntryIndices.has(i)) continue;
+          const entry = parsedEntries[i];
+          if (entry.direction !== row.direction) continue;
+          if (row.subscriptionId > 0 && entry.subscriptionId > 0 && row.subscriptionId !== entry.subscriptionId) {
+            continue;
+          }
+          const delta = Math.abs(row.startedAt - entry.date);
+          if (delta > CALL_LOG_WINDOW_MS) continue;
+          if (delta < bestDelta) {
+            bestDelta = delta;
+            bestIdx = i;
+            ambiguous = false;
+          } else if (delta === bestDelta && bestIdx >= 0 && parsedEntries[bestIdx].number !== entry.number) {
+            ambiguous = true;
+          }
+        }
+        if (bestIdx >= 0 && !ambiguous) {
+          const info = updateStmt.run(parsedEntries[bestIdx].number, hostId, row.id);
+          if (info.changes > 0) {
+            usedEntryIndices.add(bestIdx);
+            updated += info.changes;
+          }
+        }
+      }
+      return updated;
     },
 
     listCalls(hostId, { limit = 30, beforeId = 0, localProfileId = '', localNumber = '' } = {}) {

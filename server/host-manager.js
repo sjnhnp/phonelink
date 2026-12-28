@@ -7,6 +7,7 @@ import { validateCall, callAnswered } from './call.js';
 import { isEncryptedBody } from './e2ee.js';
 
 const PHONE_NUMBER_RE = /^\+?[0-9]{3,20}$/;
+const DEFAULT_SMS_SEND_TIMEOUT_MS = 45_000;
 
 function normalizeSub(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -52,7 +53,16 @@ function normalizeSub(raw) {
  * Multi-host telephony manager.
  * Coordinates host states, number/SIM profiles, SMS sync, idempotent commands, call history, and in-page alerts.
  */
-export function createHostManager(config, { broadcast, store: externalStore, transportFactory = createHostTransportHub, enableWebRtc = true }) {
+export function createHostManager(
+  config,
+  {
+    broadcast,
+    store: externalStore,
+    transportFactory = createHostTransportHub,
+    enableWebRtc = true,
+    smsSendTimeoutMs = DEFAULT_SMS_SEND_TIMEOUT_MS,
+  }
+) {
   const ownsStore = !externalStore;
   const store = externalStore ?? createStore(config.telephony.stateDbPath);
   const hosts = new Map();
@@ -83,6 +93,7 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       pcmHistory: [],
       mediaDiagnostics: null,
       activeCommands: new Map(),
+      smsSendTimers: new Map(),
       pendingDialAttribution: null,
       switching: false,
       syncing: false,
@@ -387,9 +398,41 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
     }, config.telephony.offlineNoticeDelayMs);
   }
 
+  function clearSmsSendTimer(entry, commandId) {
+    if (!commandId) return;
+    const timer = entry.smsSendTimers.get(commandId);
+    if (timer) {
+      clearTimeout(timer);
+      entry.smsSendTimers.delete(commandId);
+    }
+  }
+
+  function armSmsSendTimer(entry, commandId) {
+    clearSmsSendTimer(entry, commandId);
+    if (closed || !commandId || !(smsSendTimeoutMs > 0)) return;
+    const timer = setTimeout(() => {
+      entry.smsSendTimers.delete(commandId);
+      if (closed) return;
+      const failed = store.markOutgoingSmsFailed(
+        entry.id,
+        commandId,
+        '托管机超时未返回发送回执，可能被系统发信确认弹窗拦截或信号异常',
+        { onlyIfSending: true }
+      );
+      if (failed) {
+        broadcast({ t: 'sms', hostId: entry.id, message: failed });
+      }
+    }, smsSendTimeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    entry.smsSendTimers.set(commandId, timer);
+  }
+
   function storeSms(entry, row, announce = true) {
     const attribution = resolveAttributionBySubId(entry, row.subscriptionId);
-    const { isNewIncoming, message } = store.upsertSms(entry.id, row, attribution);
+    const { isNewIncoming, isNewOutgoing, isUpdated, message } = store.upsertSms(entry.id, row, attribution);
+    if (message.commandId && message.sendStatus && message.sendStatus !== 'sending') {
+      clearSmsSendTimer(entry, message.commandId);
+    }
     if (isNewIncoming && announce) {
       broadcast({ t: 'sms', hostId: entry.id, message });
       const localTag = message.localNumber || message.localLabel;
@@ -401,6 +444,8 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
         alertBody,
         { smsId: message.id, number: message.number }
       );
+    } else if ((isNewOutgoing && announce) || isUpdated) {
+      broadcast({ t: 'sms', hostId: entry.id, message });
     }
   }
 
@@ -459,24 +504,41 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
           const prevCall = entry.state.call;
           const call = validateCall(message.data);
           let attribution = resolveAttributionBySubId(entry, call.subscriptionId);
-          if (!attribution && entry.pendingDialAttribution && call.state !== 'idle') {
+          if (call.state === 'ringing' || call.state === 'idle') {
+            entry.pendingDialAttribution = null;
+          }
+          if (!attribution && entry.pendingDialAttribution && call.state !== 'idle' && call.state !== 'ringing') {
             attribution = entry.pendingDialAttribution;
           }
           const recordId = store.observeCall(entry.id, call, attribution);
-          if (call.state === 'idle') entry.pendingDialAttribution = null;
           entry.state = { ...entry.state, call, callRecordId: recordId, at: Date.now() };
           publishState(entry);
-          if (call.state === 'ringing' && prevCall.state !== 'ringing') {
+          if (call.state === 'ringing') {
             const localTag = attribution?.localNumber || attribution?.localLabel;
-            emitAlert(
-              entry,
-              'incoming_call',
-              `来电 · ${call.number || '未知号码'}`,
-              `${entry.name}${localTag ? ` (${localTag})` : ''} 正在振铃`
-            );
+            const enteringRinging = prevCall.state !== 'ringing';
+            const numberUpdated =
+              prevCall.state === 'ringing' &&
+              Boolean(call.number) &&
+              call.number !== (prevCall.number || '');
+            if (enteringRinging || numberUpdated) {
+              emitAlert(
+                entry,
+                'incoming_call',
+                `来电 · ${call.number || '未知号码'}`,
+                `${entry.name}${localTag ? ` (${localTag})` : ''} 正在振铃`,
+                enteringRinging
+                  ? { number: call.number || '' }
+                  : { number: call.number, updateOnly: true }
+              );
+            }
           }
           if (call.state === 'idle' || call.state === 'ringing') entry.pcmHistory = [];
           for (const listener of entry.callListeners) listener(call);
+        } else if (message.event === 'call_log') {
+          const entries = Array.isArray(message.data?.entries) ? message.data.entries : [];
+          if (entries.length > 0) {
+            store.backfillCallNumbers(entry.id, entries);
+          }
         } else if (message.event === 'media_diagnostics') {
           const prevGate = entry.mediaDiagnostics?.gate;
           entry.mediaDiagnostics = { ...validateDeviceAudio(message.data), at: Date.now() };
@@ -497,7 +559,14 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
           if (!d || typeof d.id !== 'string' || !['sent', 'delivered'].includes(d.phase) || !Number.isInteger(d.resultCode)) {
             throw new Error('无效短信回执');
           }
+          const applied = store.applySmsStatusReceipt(entry.id, d);
           broadcast({ t: 'sms_status', hostId: entry.id, receipt: d });
+          if (applied?.message) {
+            if (applied.message.sendStatus !== 'sending') {
+              clearSmsSendTimer(entry, d.id);
+            }
+            broadcast({ t: 'sms', hostId: entry.id, message: applied.message });
+          }
         } else if (message.event === 'error') {
           entry.state = { ...entry.state, error: String(message.data?.message || '桥接错误') };
           publishState(entry);
@@ -552,19 +621,23 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       // Track current highestSmsId accurately even when deletions shrink mmssms.db MAX(_id)
       const nextWatermark = status.highestSmsId < afterId ? status.highestSmsId : Math.max(afterId, status.highestSmsId);
       store.setMeta(entry.id, 'smsAfterId', nextWatermark);
-      if (entry.state.call.at && entry.state.call.at > status.call.at) {
-        status.call = entry.state.call;
+      const { recentCallLog, ...hostStatus } = status;
+      if (entry.state.call.at && entry.state.call.at > hostStatus.call.at) {
+        hostStatus.call = entry.state.call;
       }
-      const callAttr = resolveAttributionBySubId(entry, status.call.subscriptionId);
-      const recordId = store.observeCall(entry.id, status.call, callAttr);
+      const callAttr = resolveAttributionBySubId(entry, hostStatus.call.subscriptionId);
+      const recordId = store.observeCall(entry.id, hostStatus.call, callAttr);
+      if (Array.isArray(recentCallLog) && recentCallLog.length > 0) {
+        store.backfillCallNumbers(entry.id, recentCallLog);
+      }
       entry.state = {
         ...entry.state,
-        ...status,
+        ...hostStatus,
         id: entry.id,
         name: entry.name,
         callRecordId: recordId,
-        battery: status.battery && typeof status.battery === 'object' ? status.battery : entry.state.battery ?? null,
-        switchCapability: status.switchCapability ?? {
+        battery: hostStatus.battery && typeof hostStatus.battery === 'object' ? hostStatus.battery : entry.state.battery ?? null,
+        switchCapability: hostStatus.switchCapability ?? {
           method: 'stk_ui',
           available: false,
           locked: null,
@@ -942,13 +1015,62 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       if (op === 'dial' && targetAttribution) {
         entry.pendingDialAttribution = targetAttribution;
       }
+      let outgoingMessage = null;
+      if (op === 'send') {
+        outgoingMessage = store.createOutgoingSms(
+          entry.id,
+          {
+            commandId: id,
+            number: args.number,
+            body: args.body,
+            date: Date.now(),
+            subscriptionId: targetAttribution?.subscriptionId ?? wireArgs.subscriptionId ?? -1,
+            partsTotal: 1,
+          },
+          targetAttribution
+        );
+        broadcast({ t: 'sms', hostId: entry.id, message: outgoingMessage });
+      }
       const operation = (async () => {
         try {
           const data = await transport.request(entry.id, op, wireArgs, id);
-          store.finishCommand(entry.id, id, { ok: true, data });
-          return data;
+          let resultData = data;
+          if (op === 'send') {
+            const parts = Number.isInteger(data?.parts) && data.parts > 0 ? data.parts : 1;
+            const resolvedSubId =
+              targetAttribution?.subscriptionId ??
+              (Number.isInteger(data?.subscriptionId) && data.subscriptionId > 0 ? data.subscriptionId : undefined);
+            const resolvedAttr =
+              targetAttribution ?? (resolvedSubId ? resolveAttributionBySubId(entry, resolvedSubId) : null);
+            const updated = store.updateOutgoingSmsAfterDispatch(entry.id, id, {
+              partsTotal: parts,
+              subscriptionId: resolvedSubId,
+              attribution: resolvedAttr,
+            });
+            if (updated) {
+              outgoingMessage = updated;
+              if (updated.sendStatus === 'sending') {
+                armSmsSendTimer(entry, id);
+              } else {
+                clearSmsSendTimer(entry, id);
+                broadcast({ t: 'sms', hostId: entry.id, message: updated });
+              }
+            }
+            if (outgoingMessage && data && typeof data === 'object' && !Array.isArray(data)) {
+              resultData = { ...data, message: outgoingMessage };
+            }
+          }
+          store.finishCommand(entry.id, id, { ok: true, data: resultData });
+          return resultData;
         } catch (error) {
           if (op === 'dial') entry.pendingDialAttribution = null;
+          if (op === 'send') {
+            clearSmsSendTimer(entry, id);
+            const failed = store.markOutgoingSmsFailed(entry.id, id, error.message || '托管端发送请求失败');
+            if (failed) {
+              broadcast({ t: 'sms', hostId: entry.id, message: failed });
+            }
+          }
           store.finishCommand(entry.id, id, { ok: false, error: error.message });
           throw error;
         } finally {
@@ -962,7 +1084,11 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
     close() {
       closed = true;
       clearInterval(refreshTimer);
-      for (const entry of hosts.values()) clearTimeout(entry.offlineTimer);
+      for (const entry of hosts.values()) {
+        clearTimeout(entry.offlineTimer);
+        for (const timer of entry.smsSendTimers.values()) clearTimeout(timer);
+        entry.smsSendTimers.clear();
+      }
       transport.close();
       const inflight = [];
       for (const entry of hosts.values()) {

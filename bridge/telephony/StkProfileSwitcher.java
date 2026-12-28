@@ -104,133 +104,105 @@ final class StkProfileSwitcher {
             throw new IllegalStateException("特权 Instrumentation 不可用");
         }
 
-        boolean wasInteractive = platform.isScreenInteractive();
-        UiAutomation uia = null;
-        try {
-            uia = inst.getUiAutomation(0);
-            if (uia == null) throw new IllegalStateException("无法获取受保护 UiAutomation 实例");
-            uia.adoptShellPermissionIdentity();
+        synchronized (ShellPlatform.UI_AUTOMATION_LOCK) {
+            boolean wasInteractive = platform.isScreenInteractive();
+            UiAutomation uia = null;
+            try {
+                uia = inst.getUiAutomation(0);
+                if (uia == null) throw new IllegalStateException("无法获取受保护 UiAutomation 实例");
+                ShellPlatform.adoptBaselinePermissions(uia, platform.context);
 
-            // Wake screen and dismiss unsecured swipe keyguard automatically when device has no PIN lock
-            if (!wasInteractive || platform.isKeyguardShowing()) {
-                runShell(uia, "input keyevent KEYCODE_WAKEUP");
-                Thread.sleep(500);
-                runShell(uia, "wm dismiss-keyguard");
-                Thread.sleep(600);
-            }
+                // Wake screen and dismiss unsecured swipe keyguard automatically when device has no PIN lock
+                ShellPlatform.wakeAndDismissKeyguard(uia, platform, wasInteractive);
 
-            // Always start cleanly from target SIM info page by subId/slot so it works from launcher
-            launchSimInfoActivity(platform.context, slot, currentSlotSubId);
-            Thread.sleep(1500);
+                // Always start cleanly from target SIM info page by subId/slot so it works from launcher
+                launchSimInfoActivity(platform.context, slot, currentSlotSubId);
+                Thread.sleep(1500);
 
-            boolean targetSelected = false;
-            boolean enableClicked = false;
-            boolean enabledTriggered = false;
-            boolean refreshTriggered = false;
-            String lastScreen = "none";
+                boolean targetSelected = false;
+                boolean enableClicked = false;
+                boolean enabledTriggered = false;
+                boolean refreshTriggered = false;
+                String lastScreen = "none";
 
-            for (int step = 0; step < 30; step++) {
-                if (System.currentTimeMillis() >= deadlineMs) {
-                    throw new IllegalStateException("受保护 STK 界面导航超时（停留在：" + lastScreen + "），已安全中止");
-                }
-                if (platform.isDeviceLocked()) {
-                    throw new IllegalStateException("切卡过程中设备锁屏，已中止操作");
-                }
-                AccessibilityNodeInfo root = uia.getRootInActiveWindow();
-                if (root == null) {
-                    lastScreen = "null-root";
-                    Thread.sleep(500);
-                    continue;
-                }
-                try {
-                    String pkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
-                    StringBuilder snapBuf = new StringBuilder();
-                    collectSubtreeText(root, snapBuf);
-                    String allText = snapBuf.toString();
-                    String compactText = allText.trim().replaceAll("\\s+", " ");
-                    lastScreen = pkg + ":" + (compactText.length() > 80 ? compactText.substring(0, 80) : compactText);
-
-                    if (!ALLOWED_PACKAGES.contains(pkg)) {
-                        // If we already confirmed "Option Done!" (enabledTriggered) and STK auto-dismissed back to launcher,
-                        // treat as refresh triggered and hand off to TelephonyCore's ICCID activation verification loop.
-                        if (enabledTriggered) {
-                            return "已启用目标 eSIM 且 STK 会话已结束，交由卡槽核实目标 ICCID（目标：" + expectedIccid + "）";
-                        }
-                        // Re-launch once if still transitioning from launcher
-                        if (step < 3) {
-                            launchSimInfoActivity(platform.context, slot, currentSlotSubId);
-                            Thread.sleep(1200);
-                            continue;
-                        }
-                        throw new IllegalStateException("前台窗口非受允许的 SIM/STK 界面（当前：" + lastScreen + "），已安全中止");
+                for (int step = 0; step < 30; step++) {
+                    if (System.currentTimeMillis() >= deadlineMs) {
+                        throw new IllegalStateException("受保护 STK 界面导航超时（停留在：" + lastScreen + "），已安全中止");
                     }
+                    if (platform.isDeviceLocked()) {
+                        throw new IllegalStateException("切卡过程中设备锁屏，已中止操作");
+                    }
+                    AccessibilityNodeInfo root = uia.getRootInActiveWindow();
+                    if (root == null) {
+                        lastScreen = "null-root";
+                        Thread.sleep(500);
+                        continue;
+                    }
+                    try {
+                        String pkg = root.getPackageName() != null ? root.getPackageName().toString() : "";
+                        StringBuilder snapBuf = new StringBuilder();
+                        ShellPlatform.collectSubtreeText(root, snapBuf);
+                        String allText = snapBuf.toString();
+                        String compactText = allText.trim().replaceAll("\\s+", " ");
+                        lastScreen = pkg + ":" + (compactText.length() > 80 ? compactText.substring(0, 80) : compactText);
 
-                    if ("com.android.stk".equals(pkg)) {
-                        // State E-fail: BeeSIM returned explicit failure dialog (e.g. "启用Enable" + "failed")
-                        if (allText.toLowerCase(Locale.ROOT).contains("failed")) {
-                            AccessibilityNodeInfo okBtn = findAnyExactSafeNode(root, new String[]{"确定", "确认", "OK", "取消"});
-                            if (okBtn != null) clickSafe(okBtn);
-                            throw new IllegalStateException("BeeSIM STK 返回失败（failed），请重试或检查卡槽状态");
-                        }
-
-                        // State E: BeeSIM completion confirmation dialog ("启用Enable" + "Option Done!")
-                        if (isRelatedSwitchConfirmation(allText, cleanTarget)) {
-                            AccessibilityNodeInfo okBtn = findAnyExactSafeNode(root, new String[]{"确定", "确认", "OK"});
-                            if (okBtn != null && clickSafe(okBtn)) {
-                                enabledTriggered = true;
-                                enableClicked = false;
-                                Thread.sleep(1200);
-                                continue;
-                            }
-                        }
-
-                        // State A: BeeSIM main menu ("eSIM Manage管理" + "Refresh刷新")
-                        AccessibilityNodeInfo manageNode = findAnyExactSafeNode(root, ESIM_MANAGE_LABELS);
-                        AccessibilityNodeInfo refreshNode = findAnyExactSafeNode(root, REFRESH_ACTION_LABELS);
-                        if (manageNode != null || refreshNode != null) {
+                        if (!ALLOWED_PACKAGES.contains(pkg)) {
+                            // If we already confirmed "Option Done!" (enabledTriggered) and STK auto-dismissed back to launcher,
+                            // treat as refresh triggered and hand off to TelephonyCore's ICCID activation verification loop.
                             if (enabledTriggered) {
-                                if (refreshNode != null && clickSafe(refreshNode)) {
-                                    refreshTriggered = true;
-                                    Thread.sleep(1000);
-                                    return "已通过受保护 BeeSIM STK 完成启用并触发 Refresh刷新（目标：" + expectedIccid + "）";
-                                }
-                                throw new IllegalStateException("已完成启用但未找到 Refresh刷新 入口");
+                                return "已启用目标 eSIM 且 STK 会话已结束，交由卡槽核实目标 ICCID（目标：" + expectedIccid + "）";
                             }
-                            if (manageNode != null && clickSafe(manageNode)) {
+                            // Re-launch once if still transitioning from launcher
+                            if (step < 3) {
+                                launchSimInfoActivity(platform.context, slot, currentSlotSubId);
                                 Thread.sleep(1200);
                                 continue;
                             }
+                            throw new IllegalStateException("前台窗口非受允许的 SIM/STK 界面（当前：" + lastScreen + "），已安全中止");
                         }
 
-                        // Once enabledTriggered is true, always navigate back to BeeSIM main menu for Refresh
-                        // instead of re-entering eSIM列表 or re-clicking targetNode.
-                        if (enabledTriggered) {
-                            AccessibilityNodeInfo backBtn = findAnyClickableSafeNode(root, new String[]{"返回", "Back", "Navigate up"});
-                            if (backBtn != null && clickSafe(backBtn)) {
-                                Thread.sleep(1000);
-                                continue;
+                        if ("com.android.stk".equals(pkg)) {
+                            // State E-fail: BeeSIM returned explicit failure dialog (e.g. "启用Enable" + "failed")
+                            if (allText.toLowerCase(Locale.ROOT).contains("failed")) {
+                                AccessibilityNodeInfo okBtn = findAnyExactSafeNode(root, new String[]{"确定", "确认", "OK", "取消"});
+                                if (okBtn != null) clickSafe(okBtn);
+                                throw new IllegalStateException("BeeSIM STK 返回失败（failed），请重试或检查卡槽状态");
                             }
-                            uia.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
-                            Thread.sleep(1000);
-                            continue;
-                        }
 
-                        // State B: Secondary menu ("eSIM列表")
-                        AccessibilityNodeInfo listNode = findAnyExactSafeNode(root, ESIM_LIST_LABELS);
-                        if (listNode != null && clickSafe(listNode)) {
-                            Thread.sleep(1200);
-                            continue;
-                        }
+                            // State E: BeeSIM completion confirmation dialog ("启用Enable" + "Option Done!")
+                            if (isRelatedSwitchConfirmation(allText, cleanTarget)) {
+                                AccessibilityNodeInfo okBtn = findAnyExactSafeNode(root, new String[]{"确定", "确认", "OK"});
+                                if (okBtn != null && clickSafe(okBtn)) {
+                                    enabledTriggered = true;
+                                    enableClicked = false;
+                                    Thread.sleep(1200);
+                                    continue;
+                                }
+                            }
 
-                        // State D: Option menu ("启用Enable" / "关闭Disable" / "删除Delete")
-                        // CRITICAL: Only click "启用Enable" AFTER we have explicitly selected targetNode in this session!
-                        // If StkMenuActivity resumed on a stale Option 2 menu from a previous session,
-                        // GLOBAL_ACTION_BACK may not leave it — click "结束会话" or "返回" explicitly.
-                        AccessibilityNodeInfo enableNode = findAnyClickableSafeNode(root, ENABLE_ACTION_LABELS);
-                        if (enableNode != null) {
-                            if (!targetSelected) {
-                                AccessibilityNodeInfo endSession = findAnyClickableSafeNode(root, new String[]{"结束会话", "End session", "返回"});
-                                if (endSession != null && clickSafe(endSession)) {
+                            // State A: BeeSIM main menu ("eSIM Manage管理" + "Refresh刷新")
+                            AccessibilityNodeInfo manageNode = findAnyExactSafeNode(root, ESIM_MANAGE_LABELS);
+                            AccessibilityNodeInfo refreshNode = findAnyExactSafeNode(root, REFRESH_ACTION_LABELS);
+                            if (manageNode != null || refreshNode != null) {
+                                if (enabledTriggered) {
+                                    if (refreshNode != null && clickSafe(refreshNode)) {
+                                        refreshTriggered = true;
+                                        Thread.sleep(1000);
+                                        return "已通过受保护 BeeSIM STK 完成启用并触发 Refresh刷新（目标：" + expectedIccid + "）";
+                                    }
+                                    throw new IllegalStateException("已完成启用但未找到 Refresh刷新 入口");
+                                }
+                                if (manageNode != null && clickSafe(manageNode)) {
+                                    Thread.sleep(1200);
+                                    continue;
+                                }
+                            }
+
+                            // Once enabledTriggered is true, always navigate back to BeeSIM main menu for Refresh
+                            // instead of re-entering eSIM列表 or re-clicking targetNode.
+                            if (enabledTriggered) {
+                                AccessibilityNodeInfo backBtn = findAnyClickableSafeNode(root, new String[]{"返回", "Back", "Navigate up"});
+                                if (backBtn != null && clickSafe(backBtn)) {
                                     Thread.sleep(1000);
                                     continue;
                                 }
@@ -238,125 +210,136 @@ final class StkProfileSwitcher {
                                 Thread.sleep(1000);
                                 continue;
                             }
-                            if (!enableClicked) {
-                                if (clickSafe(enableNode)) {
-                                    enableClicked = true;
-                                    Thread.sleep(1800);
+
+                            // State B: Secondary menu ("eSIM列表")
+                            AccessibilityNodeInfo listNode = findAnyExactSafeNode(root, ESIM_LIST_LABELS);
+                            if (listNode != null && clickSafe(listNode)) {
+                                Thread.sleep(1200);
+                                continue;
+                            }
+
+                            // State D: Option menu ("启用Enable" / "关闭Disable" / "删除Delete")
+                            // CRITICAL: Only click "启用Enable" AFTER we have explicitly selected targetNode in this session!
+                            // If StkMenuActivity resumed on a stale Option 2 menu from a previous session,
+                            // GLOBAL_ACTION_BACK may not leave it — click "结束会话" or "返回" explicitly.
+                            AccessibilityNodeInfo enableNode = findAnyClickableSafeNode(root, ENABLE_ACTION_LABELS);
+                            if (enableNode != null) {
+                                if (!targetSelected) {
+                                    AccessibilityNodeInfo endSession = findAnyClickableSafeNode(root, new String[]{"结束会话", "End session", "返回"});
+                                    if (endSession != null && clickSafe(endSession)) {
+                                        Thread.sleep(1000);
+                                        continue;
+                                    }
+                                    uia.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
+                                    Thread.sleep(1000);
                                     continue;
                                 }
-                            } else {
-                                // Still waiting for BeeSIM eUICC to finish enabling and show "Option Done!"
+                                if (!enableClicked) {
+                                    if (clickSafe(enableNode)) {
+                                        enableClicked = true;
+                                        Thread.sleep(1800);
+                                        continue;
+                                    }
+                                } else {
+                                    // Still waiting for BeeSIM eUICC to finish enabling and show "Option Done!"
+                                    Thread.sleep(900);
+                                    continue;
+                                }
+                            }
+
+                            // If we already clicked Enable and BeeSIM is showing a transitional/loading dialog, wait patiently
+                            if (enableClicked) {
                                 Thread.sleep(900);
+                                continue;
+                            }
+
+                            // State C: eSIM profile list (items are 20-digit ICCIDs; active item has '>' prefix)
+                            AccessibilityNodeInfo alreadyActive = findExactSafeNode(root, ">" + expectedIccid);
+                            if (alreadyActive != null) {
+                                enabledTriggered = true;
+                                uia.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
+                                Thread.sleep(1000);
+                                continue;
+                            }
+                            AccessibilityNodeInfo targetNode = findExactSafeNode(root, expectedIccid);
+                            if (targetNode == null && !cleanTarget.equals(expectedIccid)) {
+                                targetNode = findExactSafeNode(root, cleanTarget);
+                            }
+                            if (targetNode != null) {
+                                if (!clickSafe(targetNode)) {
+                                    throw new IllegalStateException("找到目标项「" + expectedIccid + "」但无法安全点击");
+                                }
+                                targetSelected = true;
+                                Thread.sleep(1200);
+                                continue;
+                            }
+
+                            // Scroll down once if in eSIM list and target not yet visible
+                            if (allText.contains("eSIMs") && scrollForward(root)) {
+                                Thread.sleep(800);
+                                continue;
+                            }
+
+                            // If stuck on a submenu or residual dialog, step back
+                            AccessibilityNodeInfo dismissBtn = findAnyExactSafeNode(root, new String[]{"确定", "确认", "OK", "取消"});
+                            if (dismissBtn != null && clickSafe(dismissBtn)) {
+                                Thread.sleep(1000);
+                                continue;
+                            }
+                            if (enabledTriggered) {
+                                uia.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
+                                Thread.sleep(1000);
+                                continue;
+                            }
+
+                            throw new IllegalStateException("在 USIM 卡应用中未找到目标项「" + expectedIccid + "」，已安全中止");
+                        }
+
+                        // Inside com.android.phone / com.android.settings
+                        AccessibilityNodeInfo stkEntry = findAnyExactSafeNode(root, STK_ENTRY_LABELS);
+                        if (stkEntry != null) {
+                            if (!stkEntry.isEnabled()) {
+                                // Wait briefly for radio to come up after disabling airplane mode
+                                Thread.sleep(1000);
+                                continue;
+                            }
+                            if (clickSafe(stkEntry)) {
+                                Thread.sleep(1500);
                                 continue;
                             }
                         }
 
-                        // If we already clicked Enable and BeeSIM is showing a transitional/loading dialog, wait patiently
-                        if (enableClicked) {
-                            Thread.sleep(900);
-                            continue;
-                        }
-
-                        // State C: eSIM profile list (items are 20-digit ICCIDs; active item has '>' prefix)
-                        AccessibilityNodeInfo alreadyActive = findExactSafeNode(root, ">" + expectedIccid);
-                        if (alreadyActive != null) {
-                            enabledTriggered = true;
-                            uia.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
-                            Thread.sleep(1000);
-                            continue;
-                        }
-                        AccessibilityNodeInfo targetNode = findExactSafeNode(root, expectedIccid);
-                        if (targetNode == null && !cleanTarget.equals(expectedIccid)) {
-                            targetNode = findExactSafeNode(root, cleanTarget);
-                        }
-                        if (targetNode != null) {
-                            if (!clickSafe(targetNode)) {
-                                throw new IllegalStateException("找到目标项「" + expectedIccid + "」但无法安全点击");
-                            }
-                            targetSelected = true;
+                        // Fallback if landed on MobileNetworkSettings (dual SIM overview): tap target slot card
+                        String slotText = slot == 1 ? "卡 2" : "卡 1";
+                        String slotAlt = slot == 1 ? "SIM 2" : "SIM 1";
+                        AccessibilityNodeInfo slotNode = findAnyExactSafeNode(root, new String[]{slotText, slotAlt, "卡" + (slot + 1)});
+                        if (slotNode != null && clickSafe(slotNode)) {
                             Thread.sleep(1200);
                             continue;
                         }
-
-                        // Scroll down once if in eSIM list and target not yet visible
-                        if (allText.contains("eSIMs") && scrollForward(root)) {
-                            Thread.sleep(800);
-                            continue;
-                        }
-
-                        // If stuck on a submenu or residual dialog, step back
-                        AccessibilityNodeInfo dismissBtn = findAnyExactSafeNode(root, new String[]{"确定", "确认", "OK", "取消"});
-                        if (dismissBtn != null && clickSafe(dismissBtn)) {
-                            Thread.sleep(1000);
-                            continue;
-                        }
-                        if (enabledTriggered) {
-                            uia.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
-                            Thread.sleep(1000);
-                            continue;
-                        }
-
-                        throw new IllegalStateException("在 USIM 卡应用中未找到目标项「" + expectedIccid + "」，已安全中止");
+                    } finally {
+                        root.recycle();
                     }
-
-                    // Inside com.android.phone / com.android.settings
-                    AccessibilityNodeInfo stkEntry = findAnyExactSafeNode(root, STK_ENTRY_LABELS);
-                    if (stkEntry != null) {
-                        if (!stkEntry.isEnabled()) {
-                            // Wait briefly for radio to come up after disabling airplane mode
-                            Thread.sleep(1000);
-                            continue;
-                        }
-                        if (clickSafe(stkEntry)) {
-                            Thread.sleep(1500);
-                            continue;
-                        }
-                    }
-
-                    // Fallback if landed on MobileNetworkSettings (dual SIM overview): tap target slot card
-                    String slotText = slot == 1 ? "卡 2" : "卡 1";
-                    String slotAlt = slot == 1 ? "SIM 2" : "SIM 1";
-                    AccessibilityNodeInfo slotNode = findAnyExactSafeNode(root, new String[]{slotText, slotAlt, "卡" + (slot + 1)});
-                    if (slotNode != null && clickSafe(slotNode)) {
-                        Thread.sleep(1200);
-                        continue;
-                    }
-                } finally {
-                    root.recycle();
+                    Thread.sleep(800);
                 }
-                Thread.sleep(800);
-            }
-            if (refreshTriggered) {
-                return "已通过受保护 BeeSIM STK 完成切卡与刷新";
-            }
-            throw new IllegalStateException("未能完成 BeeSIM STK 切卡导航（目标：" + expectedIccid + "，停留在：" + lastScreen + "），已安全中止");
-        } finally {
-            if (uia != null) {
-                try {
-                    runShell(uia, "input keyevent KEYCODE_HOME");
-                } catch (Throwable ignored) {}
-                if (!wasInteractive) {
+                if (refreshTriggered) {
+                    return "已通过受保护 BeeSIM STK 完成切卡与刷新";
+                }
+                throw new IllegalStateException("未能完成 BeeSIM STK 切卡导航（目标：" + expectedIccid + "，停留在：" + lastScreen + "），已安全中止");
+            } finally {
+                if (uia != null) {
                     try {
-                        Thread.sleep(300);
-                        runShell(uia, "input keyevent KEYCODE_SLEEP");
+                        ShellPlatform.runShellCommand(uia, "input keyevent KEYCODE_HOME");
                     } catch (Throwable ignored) {}
-                }
-            }
-            ShellPlatform.releaseAccessibilityAutomation(uia);
-        }
-    }
-
-    private static void runShell(UiAutomation uia, String cmd) {
-        try (android.os.ParcelFileDescriptor pfd = uia.executeShellCommand(cmd)) {
-            if (pfd != null) {
-                try (java.io.FileInputStream in = new java.io.FileInputStream(pfd.getFileDescriptor())) {
-                    byte[] buf = new byte[256];
-                    while (in.read(buf) > 0) {
-                        // drain
+                    if (!wasInteractive) {
+                        try {
+                            ShellPlatform.sleepScreen(uia);
+                        } catch (Throwable ignored) {}
                     }
                 }
+                ShellPlatform.releaseAccessibilityAutomation(uia);
             }
-        } catch (Throwable ignored) {}
+        }
     }
 
     private static void launchSimInfoActivity(Context ctx, int slot, int subId) {
@@ -393,15 +376,6 @@ final class StkProfileSwitcher {
             if (scrollForward(node.getChild(i))) return true;
         }
         return false;
-    }
-
-    private static void collectSubtreeText(AccessibilityNodeInfo node, StringBuilder out) {
-        if (node == null) return;
-        if (node.getText() != null) out.append(' ').append(node.getText());
-        if (node.getContentDescription() != null) out.append(' ').append(node.getContentDescription());
-        for (int i = 0; i < node.getChildCount(); i++) {
-            collectSubtreeText(node.getChild(i), out);
-        }
     }
 
     private static AccessibilityNodeInfo findAnyExactSafeNode(AccessibilityNodeInfo root, String[] candidates) {

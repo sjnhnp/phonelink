@@ -192,10 +192,14 @@ jobs:
       - name: Run Java unit tests
         if: steps.ver.outputs.do_android == 'true'
         run: |
-          mkdir -p /tmp/java-tests/audio /tmp/java-tests/oem
+          mkdir -p /tmp/java-tests/audio /tmp/java-tests/call /tmp/java-tests/oem /tmp/java-tests/smsconfirm
           if [[ "${{ steps.ver.outputs.do_host }}" == "true" ]]; then
             javac -d /tmp/java-tests/audio bridge/telephony/AudioPolicyRoute.java tests/java/AudioPolicyRouteTest.java
             java -cp /tmp/java-tests/audio AudioPolicyRouteTest
+            javac -d /tmp/java-tests/call bridge/telephony/CallState.java tests/java/CallStateTest.java
+            java -cp /tmp/java-tests/call CallStateTest
+            javac -d /tmp/java-tests/smsconfirm bridge/telephony/SmsConfirmPolicy.java tests/java/SmsConfirmPolicyTest.java
+            java -cp /tmp/java-tests/smsconfirm SmsConfirmPolicyTest
           fi
           if [[ "${{ steps.ver.outputs.do_client }}" == "true" ]]; then
             javac -d /tmp/java-tests/oem client/app/src/main/java/app/phonelink/client/OemProfile.java tests/java/OemProfileTest.java

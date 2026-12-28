@@ -6,7 +6,7 @@
 - 仅支持双向短信与人与电话的双向语音；禁止引入 GPT 代为通话、通话字幕存储、邮件通知或跨项目通知耦合。
 - 所有数据表、API、WebSocket 事件和配置必须保持多线路（`hostId`）隔离，禁止写死单设备逻辑。
 - **SIM ICCID 与 `profileId` 兼容**：19 位实体 SIM 卡（如国内移动、联通）在 `EF_ICCID` BCD 编码末尾常带十六进制填充字符 `F`（或厂商十六进制字符 `A-F`）。所有 ICCID 校验（`[0-9A-Fa-f]{18,22}`）、`profileId` 校验（允许大小写字母）与订阅比对（`sameIccid` / `equalsIgnoreCase`）必须兼容十六进制字符且大小写不敏感，禁止假设 ICCID 仅含十进制数字或将既有 `profileId` 强制转小写。
-- **短信单调主键与双源去重**：Android `mmssms.db`（`content://sms`）的 `_id` 为无 `AUTOINCREMENT` 的 `INTEGER PRIMARY KEY`，手机删信后会复用相同或更小 `_id`。服务端 `sms` 表必须维持每线路独立单调递增的服务端主键 `id` + 独立 `device_sms_id`（广播直采行允许为 `NULL`）及跨源时间窗幂等合并，**严禁以 `(host_id, device_sms_id)` 作主键或原地 `UPDATE` 覆盖旧行**（否则丢失服务端归档历史，且在手机删除多条短信复用较小 `_id` 时破坏 `ORDER BY id DESC` 与 `beforeId` 分页顺序）。
+- **短信单调主键、双源去重与外发状态机**：Android `mmssms.db`（`content://sms`）的 `_id` 为无 `AUTOINCREMENT` 的 `INTEGER PRIMARY KEY`，手机删信后会复用相同或更小 `_id`；且非默认短信应用或国产 ROM 发信弹窗未放行前调用 `SmsManager` 不会立即写入 `content://sms`。服务端 `sms` 表必须维持每线路独立单调递增的服务端主键 `id` + 独立 `device_sms_id`（广播直采行与服务端即时创建的外发行允许为 `NULL`）及跨源时间窗幂等合并（含收信广播与 `type=1` provider 行合并、服务端即时外发行与后续 `type=2` provider 行合并），并为外发短信（`type=2`）持久化 `send_status`（`sending` → `sent` / `delivered` / `failed`）、`send_error` 与回执超时收敛，**严禁以 `(host_id, device_sms_id)` 作主键或原地 `UPDATE` 覆盖不同短信旧行**（否则丢失服务端归档历史，且在手机删除多条短信复用较小 `_id` 时破坏 `ORDER BY id DESC` 与 `beforeId` 分页顺序）。
 
 ## 安全与配置
 
@@ -17,7 +17,7 @@
 
 ## Android 托管 APK 约束
 
-- 特权进程由 zygote 通过 `am instrument --no-restart -w` 启动并采用 shell 权限，禁止回退到依附 adbd cgroup 的 `app_process`。
+- 托管端固定 `minSdk 31`（Android 12+、`arm64-v8a`），特权进程由 zygote 通过 `am instrument --no-restart -w` 启动并通过 `UiAutomation.adoptShellPermissionIdentity()` 采用 `com.android.shell` 权限，禁止回退到依附 adbd cgroup 的 `app_process`，且 `host` 的 `AndroidManifest.xml` 严禁声明短信/通话/录音等运行时危险权限或将 `targetSdk` 降至 `23` 以下（避免现代国产 ROM 云端权限同步回滚 `pm grant` 时按 UID 强杀 `:privileged` 进程，以及 Android 14+ 拦截低 `targetSdk` 安装）。
 - 精确通话信令必须通过 `ShellPlatform` 动态解析当前 ROM 的 `TelephonyRegistry` 事务号；未确认精确前台 `active` 前禁止解除上行 TX 静音门控。
 - `AudioPolicyRoute` 必须同时兼容 Android 12（`- Output N dump:` / `0x10000`）与 Android 13+（`Port ID: ...; I/O handle: N;` / `0x80000000 AUDIO_OUTPUT_FLAG_INCALL_MUSIC`），且 `findModern()` 必须兼容 `I/O handle` 与 `Latency` 之间的厂商扩展分号字段（如 Sony Android 14 `IOProfile name:incall_music_uplink;`）；服务端音频诊断校验 `outputFlags` 时必须同时接受无符号 32 位与 Java 有符号 32 位补码（如 `-2147483648` 对应 `0x80000000`）。当 `CallAudio` 等待 3 秒仍未验证到 `INCALL_MUSIC` 注入通道时，必须降级为**只停上行（静音并释放 `AudioTrack`，严禁向未验证路由写入音频）、保留 `VOICE_DOWNLINK` 下行采集**，不得直接断开整条通话媒体会话。
 - **短信双通道采集与广播注册**：特权进程须以最高优先级同时监听 `SMS_RECEIVED` 与 ColorOS `android.provider.OppoSpeechAssist.SMS_RECEIVED` 直接解析拼合多段 PDU（按 `EXTRA_SUBSCRIPTION_INDEX -> subscription -> slot` 精确映射 `subscriptionId`），并与 `content://sms`（增量 + 最新倒序窗口回看 + 最大 `_id` 回退修正）双通道配合，应对删信复用 `_id` 与国产 ROM `content://sms` 隐藏验证码短信；Android 13+ 通过 `registerReceiverWithFeature` 注册含非系统保护 Action 的广播时必须携带 `Context.RECEIVER_EXPORTED`。
@@ -27,7 +27,7 @@
   - 托管机需关闭锁屏密码（或处于已解锁状态），`StkProfileSwitcher` 在切卡前自动唤醒亮屏、切完息屏；打开 `MultiSimInfoEditorActivity` 时必须携带 `FLAG_ACTIVITY_CLEAR_TASK` 避免残留旧 STK 菜单栈。
   - BeeSIM SIM Applet 连续快速切卡易卡死在 `Option 2` 菜单；服务端 `host-manager.js` 必须维持至少 **15 秒**单主机切卡冷却（`SWITCH_COOLDOWN_MS = 15000`），且 `StkProfileSwitcher` 必须具备 `targetSelected` 防误点保护、`failed` 弹窗关闭处理与 `enabledTriggered` 已启用态退出逻辑。
   - 未曾完整注网的新 eSIM 刚启用时 `SubscriptionInfo.number` 常为空字符串，需等待 30–45 秒完成运营商漫游注网后，部分运营商（如 Vodafone UK / VOXI）才会将 MSISDN 自动写入 `SubscriptionInfo`（`phoneNumberSource: "sub_info"`）。
-  - Android 仅允许一个进程独占 `UiAutomation` 服务：托管 APK 特权进程运行时，**禁止**通过 `adb shell uiautomator dump` 抢占 `UiAutomation`，否则后续远程切卡会报 `UiAutomationService not registered`（需重启托管进程恢复）。
+  - Android 仅允许一个进程独占 `UiAutomation` 服务：托管 APK 特权进程运行时，**禁止**通过 `adb shell uiautomator dump` 抢占 `UiAutomation`，否则后续远程切卡或发信弹窗守卫会报 `UiAutomationService not registered`（需重启托管进程恢复）；进程内部所有切换无障碍 `UiAutomation` 的操作（如 `StkProfileSwitcher` 与 `SmsConfirmGuard`）必须共享 `ShellPlatform.UI_AUTOMATION_LOCK` 互斥锁并在退出临界区时恢复基线 shell 身份，严禁在持有 `UI_AUTOMATION_LOCK` 期间反向竞争 `TelephonyCore` 对象锁。
 - **设备遥测**：托管端随 `host_state` 上报每张 SIM 的信号格数（`signalLevel` 0–4）、dBm（`signalDbm`）、蜂窝/IMS/VoWiFi 状态及主机电池信息（`battery.level`、`charging`、`plugged`、`temperatureC`）。
 
 ## Android 主力机保活壳（`client/`）约束

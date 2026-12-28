@@ -4,7 +4,7 @@
 
 ## 1. 基线信息
 
-- **上游基线提交**：`985c20a`（`docs: 在 AGENTS.md 沉淀十六进制 ICCID、音频下行降级、短信单调主键双源去重与发版约束`）
+- **上游基线提交**：`50da46e`（`chore: 递增托管端 APK 至 v1.10 (versionCode 11)`，已合并 `985c20a..50da46e` 全部 12 个提交）
 - **Fork 专属提交起点**：`5755e5b`（`feat: add end-to-end encryption (E2EE) for SMS bodies`）
 - **核心原则**：
   - E2EE 仅在 `host/`、`client/`、`server/`、`src/` 层实现（`bridge/telephony/` 中仅保留 Xiaomi Android 14 `AudioPolicyRoute` `IOProfile name:` 兼容与 `CallAudio` `CHANNEL_OUT_MONO` 自动回退两处最小修复）。
@@ -63,14 +63,16 @@
   - 保留上游移除 `pm grant app.phonelink.host android.permission.POST_NOTIFICATIONS` 的修复（避免 MIUI/HyperOS 权限云同步回滚强杀进程）。
   - 按 `ro.build.version.sdk` 动态使用 `if/else`（默认回退 `0`，Android 12+ 启动 `PrivilegeAnchor` 并带 `--no-restart`，Android 11 直接省略 `--no-restart` 避免 `Error: Unknown option: --no-restart`）；激活命令统一推荐跨平台 `adb push activate-host.sh /data/local/tmp/activate-host.sh && adb shell sh /data/local/tmp/activate-host.sh`（避免 Windows PowerShell `$(cat ...)` 将脚本拼成 `#` 注释行）。
 - **`bridge/telephony/ShellPlatform.java` / `CallState.java` / `TelephonyCore.java`**
-  - 通过 `ACTION_PHONE_STATE_CHANGED`（`EXTRA_INCOMING_NUMBER`）与 `telephony.registry` Binder dump（`mCallIncomingNumber`）实时获取响铃号码，过滤 `-1`/`-2`/`-3`/`unknown` 占位值，通话结束后清理旧号码并在空号时从 `content://call_log/calls` 延迟回填真实号码。
+  - 合并上游按活跃 SIM 独立监听来电号码、隔离每通通话号码生命周期（`coarseForSub`/`preciseForSub`/`phoneStateBroadcast`/`armPendingDial`）、`call_log` 兜底上报及 `SmsConfirmGuard` 系统二次确认弹窗守卫（与 `StkProfileSwitcher` 共享 `UI_AUTOMATION_LOCK`）。
+  - 保留 `CallState.cleanNumber()` 别名并将 `"unknown"` 过滤并入 `normalizeNumber()`；保留 `scheduleRegistryNumberLookup()` 振铃期 `telephony.registry` 实时取号补盲。
+  - 新增 `ShellPlatform.adoptBaselinePermissions(UiAutomation, Context)`，供 `HostInstrumentation`、`releaseAccessibilityAutomation()`、`SmsConfirmGuard` 与 `StkProfileSwitcher` 共用，确保 Android 11（API 30）借权/切卡/发信弹窗守卫结束后始终排除 `RECORD_AUDIO`（避免 `OP_RECORD_AUDIO (27)` 重定向至 `uid 2000` 被拒绝）。
   - 兼容 Android 11（API 30）：移除 `AttributionSource` 硬类型依赖、`queryProvider()` 兼容旧版 `query(String, String, ...)` 签名、`receive()` 兼容 9/8/7 参数 `registerReceiverWithFeature`/`registerReceiver`（Android 13+ 携带 `Context.RECEIVER_EXPORTED`）、精确通话监听回退 `ITelephonyRegistry.listenForSubscriber` + `PhoneStateListener` 掩码、短信发送回退 `SmsManager.getSmsManagerForSubscriptionId(subId)`。
   - 保留上游 `seedSmsState()`、`ACTION_OPPO_SPEECH_SMS_RECEIVED` 与广播 PDU 直采去重逻辑。
 - **`server/store.js`**
-  - `observeCall()` 在 `idle` 结束分支及结束 30 秒内的延迟 `idle` 回填中补齐空的 `calls.number`。
-  - `upsertSms()` 在上游单调主键与双源去重基础上兼容 `PLE2EE1:` 非确定性密文（`provider` 精确匹配按 `device_sms_id + date + type + norm_number` 去重，`broadcast`/`provider` 跨源合并在 15 秒窗口内按同为密文+归一化号码+兼容订阅合并）。
+  - 保留上游外发短信 SQLite 持久化状态机（`createOutgoingSms` / `updateOutgoingSmsAfterDispatch` / `markOutgoingSmsFailed` / `applySmsStatusReceipt`）、`backfillCallNumbers` 及 `observeCall()` 延迟回填。
+  - `upsertSms()` 在上游单调主键与双源去重基础上兼容 `PLE2EE1:` 非确定性密文：`provider` 精确匹配按 `device_sms_id + date + type + norm_number` 去重，`broadcast`/`provider` 入站跨源合并（15 秒窗口）及 `outgoing`/`provider` 出站跨源合并（`2b`）均兼容密文；出站 `2b` 合并时若两端均为密文，以托管机回传的客户端公钥密文替换原发往托管机的在途密文，保证客户端可解密归档历史。
 - **`tests/java/AudioPolicyRouteTest.java`**
-  - 保留 Android 14 `IOProfile name:incall_music;` 回归测试。
+  - 保留 Android 14 `IOProfile name:incall_music;` 与单声道/孤立 `incall_music` 回归测试，并在 `release.yml` 同步接入上游新增的 `CallStateTest` 与 `SmsConfirmPolicyTest`。
 
 ### 备用机托管端（`host/`）
 - **`host/app/src/main/AndroidManifest.xml` / `HostService.java` / `MainActivity.java` / `HostInstrumentation.java`**
@@ -93,11 +95,9 @@
   - 保留 `NativeBridge` 中的 `getE2eePrivateKey()` 与 `setE2eePrivateKey(String)`。
 - **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java`**
   - 处理 `alert` 且 `kind === "sms"` 时，实时读取 `ClientConfig.load(this).e2eePrivateKey`，调用 `E2eeCrypto.decryptForNotification(privKey, body)` 后再通知。
-- **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java` / `AudioRouteHelper.java`**
-  - 在 `ringing` 阶段收到后续非空来电号码时，刷新通知与 `IncomingCallActivity` 显示（避免来电页面停留在「未知号码」）。
-  - 后台来电按锁屏/息屏状态确定性分流（锁屏/息屏走 `FullScreenIntent` + `IncomingCallActivity`，亮屏解锁仅弹高优先级横幅通知带「接听/挂断」），并由 `KeepAliveService` 作为唯一铃声/震动源（`phonelink_incoming_call_v3` 静默通道，避免双响）。
+- **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java` / `AudioRouteHelper.java` / `IncomingCallActivity.java` / `NotificationHelper.java`**
+  - 合并上游振铃中途收到真实号码/详情时的静默就地刷新（`updateOnly` / `updateIncomingCall` / `IncomingCallActivity.updateUi`，不中断响铃），同时保留 Fork 的锁屏/亮屏分流（`useFullScreen`）、单一铃声/震动源、接听/挂断后短时抑制重复 `ringing`、`connected == true` 防假来电死循环与本地通讯录 `contactName` + 原号码展示。
   - `stopRingtoneAndVibration()` 仅调用 `abandonRingtoneFocus()` 与 `ensureNormalIfIdle()`，`routeForRingtone()` 在 `callAudioActive` 时直接返回，防止异步停铃声把刚进入 `MODE_IN_COMMUNICATION` 的通话重置回 `MODE_NORMAL`（导致上行静音 `-70 dBFS`）。
-  - 接听/挂断后短时抑制同 `hostId` 的重复 `ringing` 推送，且 `ready`/`host_state` 仅在 `connected == true` 时才触发响铃，离线立即清理来电提醒（防止主机离线/崩溃后客户端重开无限循环假来电）。
   - 使用 `ContactsHelper`（`READ_CONTACTS`）在主力机本地将号码映射为系统通讯录姓名（如「小明」），绝不上传服务器。
 - **`client/app/src/main/res/drawable/ic_message.xml` / `NotificationHelper.java`**
   - 新短信通知（`path` 以 `/sms` 开头）使用白色单色气泡图标 `ic_message`，来电/保活/上下线保持 `ic_phone`。
@@ -109,15 +109,16 @@
 ### 前端 PWA（`src/`）
 - **`src/lib/types.ts`**：`HostState` 保留 `e2eePublicKey?: string; e2eeClientEnabled?: boolean;`。
 - **`src/lib/native.ts`**：保留 `getNativeE2eePrivateKey` / `setNativeE2eePrivateKey` 桥接方法。
-- **`src/lib/client.tsx`**：保留启动时 `syncStoredE2eeKeyToNative()`、`e2eeVersion` / `bumpE2eeVersion`，以及 `alert` (`kind === 'sms'`) 密文异步解密后再写入弹窗和响铃。
+- **`src/lib/client.tsx`**：保留启动时 `syncStoredE2eeKeyToNative()`、`e2eeVersion` / `bumpE2eeVersion`，以及 `alert` (`kind === 'sms'`) 密文异步解密后再写入弹窗和响铃；合并上游 `updateOnly` 来电提醒就地刷新。
 - **`src/pages/SmsPage.tsx`**：
-  - 保留 `decryptedMap` 异步解密、`resolveDisplayBody()`（验证码提取、正文预览、复制均基于解密结果；未解密时显示提示且不提取验证码）。
-  - 保留 `appliedQ` 搜索与 `onSmsEvent` 实时消息对密文的客户端过滤放行。
-  - 保留 `sendSmsMessage()` 在 `activeHost.e2eePublicKey` 有效时先调用 `encryptWithPublicKey()` 再下发。
+  - 合并上游 `HostChipStrip` 多线路切换与跨线路自动清筛选、`phoneNumbersMatch` 会话归并、外发短信持久化状态图标（发送中/已发送/已送达/发送失败）与气泡重发交互。
+  - 保留 `decryptedMap` 异步解密、`resolveDisplayBody()`（验证码提取、正文预览、复制均基于解密结果；未解密时显示提示且不提取验证码）、`Lock` 加密标记与 `useContacts()` 本地联系人姓名。
+  - 保留 `appliedQ` 搜索与 `upsertMessageIntoState` 实时消息对密文的客户端过滤放行。
+  - 保留 `handleReplySend()`、`handleComposeSend()` 与 `handleRetrySms()` 在 `outgoingE2eePub` 有效时加密（重发若已是 `PLE2EE1:` 密文则不重复加密）。
 - **`src/lib/e2ee.ts`**
   - 缓存已导入的 PKCS#8 `CryptoKey`（私钥变更/清除时失效）并对 `decryptCache` 设上限（2000 条 FIFO 淘汰），避免列表渲染重复导入密钥与长驻页面内存无限增长。
 - **`src/pages/CallsPage.tsx`**
-  - 通话结束回到 `idle` 或收到延迟 CallLog 号码回填时自动刷新通话记录列表。
+  - 合并上游 `HostChipStrip` 多线路切换与跨线路自动清筛选；保留 `useContacts()` 本地联系人姓名与通话结束/延迟 CallLog 回填自动刷新列表。
 - **`src/pages/Dialer.tsx` / `src/components/ProfilePicker.tsx`**：多设备且存在已激活卡时合并为一排一键切卡胶囊条（同时切换 `hostId` 与 `profileId`，避免历史未激活卡混淆）；单设备与短信页未激活胶囊显式标注「未激活」。
 - **`src/lib/theme.ts` / `src/App.tsx`**：支持「跟随系统 / 浅色 / 深色」三模式并实时同步 `prefers-color-scheme` 与原生状态栏。
 - **`Dockerfile`**：在 `build` 阶段 `mkdir -p /app/client/app/build/outputs/apk/debug` 并 `--from=build` 复制，确保单独勾选 `build_docker`（不预编客户端 APK）也能构建镜像。

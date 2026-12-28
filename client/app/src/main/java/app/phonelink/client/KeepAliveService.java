@@ -77,6 +77,7 @@ public class KeepAliveService extends Service {
     private volatile boolean authenticated = false;
     private volatile String activeRingingHostId = null;
     private volatile String activeRingingNumber = "";
+    private volatile String activeRingingDetail = "";
     private volatile String suppressedHostId = null;
     private volatile long suppressedUntilMs = 0L;
     private Ringtone activeRingtone;
@@ -629,11 +630,13 @@ public class KeepAliveService extends Service {
                         suppressedHostId = null;
                         suppressedUntilMs = 0L;
                     }
-                    if ("ringing".equals(newState) && !"ringing".equals(prevState)) {
-                        triggerIncomingCall(hostId, hostName, newNumber, "来电振铃");
-                    } else if ("ringing".equals(newState) && !newNumber.isEmpty() && !newNumber.equals(activeRingingNumber)) {
-                        triggerIncomingCall(hostId, hostName, newNumber, "来电振铃");
-                    } else if (!"ringing".equals(newState) && hostId.equals(activeRingingHostId)) {
+                    if ("ringing".equals(newState)) {
+                        if (!"ringing".equals(prevState)) {
+                            triggerIncomingCall(hostId, hostName, newNumber, "来电振铃");
+                        } else if (hostId.equals(activeRingingHostId) && !newNumber.isEmpty() && !newNumber.equals(activeRingingNumber)) {
+                            updateIncomingCall(hostId, hostName, newNumber, activeRingingDetail);
+                        }
+                    } else if (hostId.equals(activeRingingHostId)) {
                         clearIncomingCall(hostId);
                     }
                 }
@@ -648,9 +651,25 @@ public class KeepAliveService extends Service {
                 String hostName = hostNames.getOrDefault(hostId, hostId);
 
                 if ("incoming_call".equals(kind)) {
-                    String number = title.replace("来电 · ", "").trim();
-                    if ("未知号码".equals(number)) number = "";
-                    triggerIncomingCall(hostId, hostName, number, body);
+                    String number = msg.optString("number", "").trim();
+                    if (number.isEmpty()) {
+                        String fromTitle = title.replace("来电 · ", "").trim();
+                        if (!"未知号码".equals(fromTitle)) {
+                            number = fromTitle;
+                        }
+                    }
+                    boolean updateOnly = msg.optBoolean("updateOnly", false);
+                    if (hostId.equals(activeRingingHostId)) {
+                        boolean numberChanged = !number.isEmpty() && !number.equals(activeRingingNumber);
+                        boolean detailChanged = body != null && !body.isEmpty() && !body.equals(activeRingingDetail);
+                        if (numberChanged || detailChanged) {
+                            String effectiveNumber = !number.isEmpty() ? number : activeRingingNumber;
+                            String effectiveDetail = (body != null && !body.isEmpty()) ? body : activeRingingDetail;
+                            updateIncomingCall(hostId, hostName, effectiveNumber, effectiveDetail);
+                        }
+                    } else {
+                        triggerIncomingCall(hostId, hostName, number, body, updateOnly);
+                    }
                 } else if ("sms".equals(kind)) {
                     if (config == null || config.notifySms) {
                         AudioRouteHelper.ensureNormalIfIdle(this);
@@ -678,17 +697,24 @@ public class KeepAliveService extends Service {
     }
 
     private void triggerIncomingCall(String hostId, String hostName, String number, String detail) {
+        triggerIncomingCall(hostId, hostName, number, detail, false);
+    }
+
+    private void triggerIncomingCall(String hostId, String hostName, String number, String detail, boolean updateOnly) {
         if (hostId == null || hostId.isEmpty()) return;
         if (hostId.equals(suppressedHostId) && SystemClock.elapsedRealtime() < suppressedUntilMs) {
             return;
         }
         String cleanNumber = number == null ? "" : number.trim();
+        String cleanDetail = detail != null ? detail : "";
         if (hostId.equals(activeRingingHostId) && cleanNumber.isEmpty() && !activeRingingNumber.isEmpty()) {
             cleanNumber = activeRingingNumber;
         }
         activeRingingHostId = hostId;
         activeRingingNumber = cleanNumber;
+        activeRingingDetail = cleanDetail;
         final String displayNumber = cleanNumber;
+        final String displayDetail = cleanDetail;
         final String contactName = ContactsHelper.lookupName(this, displayNumber);
         if (alertWakeLock != null) {
             alertWakeLock.acquire(45000L);
@@ -700,20 +726,24 @@ public class KeepAliveService extends Service {
         boolean isLocked = km != null && km.isKeyguardLocked();
         boolean useFullScreen = !isScreenOn || isLocked;
 
-        NotificationHelper.showIncomingCall(this, hostId, hostName, displayNumber, contactName, detail, useFullScreen);
+        NotificationHelper.showIncomingCall(this, hostId, hostName, displayNumber, contactName, displayDetail, useFullScreen, updateOnly);
         mainHandler.post(() -> {
-            if (!ringingActive && hostId.equals(activeRingingHostId)) {
+            if (!updateOnly && !ringingActive && hostId.equals(activeRingingHostId)) {
                 startRingtoneAndVibration();
             }
             if (useFullScreen && hostId.equals(activeRingingHostId)) {
                 try {
-                    Intent i = IncomingCallActivity.createIntent(this, hostId, hostName, displayNumber, contactName, detail);
+                    Intent i = IncomingCallActivity.createIntent(this, hostId, hostName, displayNumber, contactName, displayDetail);
                     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(i);
                 } catch (Exception ignored) {
                 }
             }
         });
+    }
+
+    private void updateIncomingCall(String hostId, String hostName, String number, String detail) {
+        triggerIncomingCall(hostId, hostName, number, detail, true);
     }
 
     private void startRingtoneAndVibration() {
@@ -770,6 +800,7 @@ public class KeepAliveService extends Service {
         if (hostId == null || hostId.equals(activeRingingHostId)) {
             activeRingingHostId = null;
             activeRingingNumber = "";
+            activeRingingDetail = "";
         }
         stopRingtoneAndVibration();
         NotificationHelper.cancelIncomingCall(this);
