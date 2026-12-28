@@ -58,6 +58,19 @@ interface ClientContextValue {
 
 const ClientContext = createContext<ClientContextValue | null>(null);
 const IDLE_MEDIA: MediaState = { active: false, diagnostics: null };
+const ACTIVE_HOST_STORAGE_KEY = 'phonelink:active-host:v1';
+
+function readInitialHostId(): string {
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get('host')?.trim();
+    if (fromUrl) return fromUrl;
+  } catch {}
+  try {
+    return localStorage.getItem(ACTIVE_HOST_STORAGE_KEY)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
 
 export function ClientProvider({ children }: { children: ReactNode }) {
   const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'unauthenticated'>('checking');
@@ -66,13 +79,7 @@ export function ClientProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'online'>('disconnected');
   const [hosts, setHosts] = useState<HostState[]>([]);
-  const [selectedHostId, setSelectedHostId] = useState<string>(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('host')?.trim() ?? '';
-    } catch {
-      return '';
-    }
-  });
+  const [selectedHostId, setSelectedHostId] = useState<string>(readInitialHostId);
   const [mediaByHost, setMediaByHost] = useState<Record<string, MediaState>>({});
   const [iceServers, setIceServers] = useState<RTCIceServer[]>([]);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
@@ -408,10 +415,14 @@ export function ClientProvider({ children }: { children: ReactNode }) {
 
   const activeHostId = useMemo(() => {
     if (selectedHostId && hosts.some(h => h.id === selectedHostId)) return selectedHostId;
-    return hosts[0]?.id ?? '';
+    return hosts.find(h => h.connected)?.id ?? hosts[0]?.id ?? '';
   }, [hosts, selectedHostId]);
   const setActiveHostId = useCallback((hostId: string) => {
     setSelectedHostId(hostId);
+    try {
+      if (hostId) localStorage.setItem(ACTIVE_HOST_STORAGE_KEY, hostId);
+      else localStorage.removeItem(ACTIVE_HOST_STORAGE_KEY);
+    } catch {}
   }, []);
   const activeHost = useMemo(() => hosts.find(h => h.id === activeHostId) ?? null, [hosts, activeHostId]);
   const activeMedia = mediaByHost[activeHostId] ?? IDLE_MEDIA;

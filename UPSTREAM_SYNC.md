@@ -109,7 +109,7 @@
 ### 前端 PWA（`src/`）
 - **`src/lib/types.ts`**：`HostState` 保留 `e2eePublicKey?: string; e2eeClientEnabled?: boolean;`。
 - **`src/lib/native.ts`**：保留 `getNativeE2eePrivateKey` / `setNativeE2eePrivateKey` 桥接方法。
-- **`src/lib/client.tsx`**：保留启动时 `syncStoredE2eeKeyToNative()`、`e2eeVersion` / `bumpE2eeVersion`，以及 `alert` (`kind === 'sms'`) 密文异步解密后再写入弹窗和响铃；合并上游 `updateOnly` 来电提醒就地刷新。
+- **`src/lib/client.tsx`**：保留启动时 `syncStoredE2eeKeyToNative()`、`e2eeVersion` / `bumpE2eeVersion`，以及 `alert` (`kind === 'sms'`) 密文异步解密后再写入弹窗和响铃；合并上游 `updateOnly` 来电提醒就地刷新；将 `selectedHostId` 持久化至 `localStorage`（`phonelink:active-host:v1`），无有效记忆时优先回退至首个在线线路而非盲选离线的 `hosts[0]`。
 - **`src/pages/SmsPage.tsx`**：
   - 合并上游 `HostChipStrip` 多线路切换与跨线路自动清筛选、`phoneNumbersMatch` 会话归并、外发短信持久化状态图标（发送中/已发送/已送达/发送失败）与气泡重发交互。
   - 保留 `decryptedMap` 异步解密、`resolveDisplayBody()`（验证码提取、正文预览、复制均基于解密结果；未解密时显示提示且不提取验证码）、`Lock` 加密标记与 `useContacts()` 本地联系人姓名。
