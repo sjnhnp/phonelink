@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -106,6 +107,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onDestroy() {
+        AudioRouteHelper.setCallAudioActive(this, false);
+        super.onDestroy();
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -169,6 +176,13 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return false;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                // A full page load drops the old WebRTC session without notifying the native side
+                AudioRouteHelper.setCallAudioActive(MainActivity.this, false);
             }
 
             @Override
@@ -312,33 +326,18 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean isSpeakerphoneOn() {
-            return AudioRouteHelper.isSpeakerOn(MainActivity.this);
+            return AudioRouteHelper.isSpeakerOn();
         }
 
         @JavascriptInterface
         public boolean setSpeakerphoneOn(boolean on) {
-            runOnUiThread(() -> {
-                AudioRouteHelper.setCallSpeaker(MainActivity.this, on);
-                // Re-apply shortly in case WebView/Chromium audio track re-routes after startup
-                if (webView != null) {
-                    webView.postDelayed(() -> AudioRouteHelper.setCallSpeaker(MainActivity.this, on), 350);
-                }
-            });
+            AudioRouteHelper.setCallSpeaker(MainActivity.this, on);
             return on;
         }
 
         @JavascriptInterface
         public void setCallAudioActive(boolean active) {
-            runOnUiThread(() -> {
-                AudioRouteHelper.setCallAudioActive(MainActivity.this, active);
-                if (active && webView != null) {
-                    // Re-apply route after WebRTC opens its AudioTrack
-                    webView.postDelayed(
-                        () -> AudioRouteHelper.setCallSpeaker(MainActivity.this, AudioRouteHelper.isSpeakerOn(MainActivity.this)),
-                        600
-                    );
-                }
-            });
+            AudioRouteHelper.setCallAudioActive(MainActivity.this, active);
         }
 
         @JavascriptInterface

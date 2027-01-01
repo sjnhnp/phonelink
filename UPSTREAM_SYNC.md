@@ -4,7 +4,7 @@
 
 ## 1. 基线信息
 
-- **上游基线提交**：`50da46e`（`chore: 递增托管端 APK 至 v1.10 (versionCode 11)`，已合并 `985c20a..50da46e` 全部 12 个提交）
+- **上游基线提交**：`405e361`（`fix: iOS 构建改为发版时独立附加 IPA`，已合并 `50da46e..405e361` 全部 8 个提交）
 - **Fork 专属提交起点**：`5755e5b`（`feat: add end-to-end encryption (E2EE) for SMS bodies`）
 - **核心原则**：
   - E2EE 仅在 `host/`、`client/`、`server/`、`src/` 层实现（`bridge/telephony/` 中仅保留 Xiaomi Android 14 `AudioPolicyRoute` `IOProfile name:` 兼容与 `CallAudio` `CHANNEL_OUT_MONO` 自动回退两处最小修复）。
@@ -97,7 +97,7 @@
   - 处理 `alert` 且 `kind === "sms"` 时，实时读取 `ClientConfig.load(this).e2eePrivateKey`，调用 `E2eeCrypto.decryptForNotification(privKey, body)` 后再通知。
 - **`client/app/src/main/java/app/phonelink/client/KeepAliveService.java` / `AudioRouteHelper.java` / `IncomingCallActivity.java` / `NotificationHelper.java`**
   - 合并上游振铃中途收到真实号码/详情时的静默就地刷新（`updateOnly` / `updateIncomingCall` / `IncomingCallActivity.updateUi`，不中断响铃），同时保留 Fork 的锁屏/亮屏分流（`useFullScreen`）、单一铃声/震动源、接听/挂断后短时抑制重复 `ringing`、`connected == true` 防假来电死循环与本地通讯录 `contactName` + 原号码展示。
-  - `stopRingtoneAndVibration()` 仅调用 `abandonRingtoneFocus()` 与 `ensureNormalIfIdle()`，`routeForRingtone()` 在 `callAudioActive` 时直接返回，防止异步停铃声把刚进入 `MODE_IN_COMMUNICATION` 的通话重置回 `MODE_NORMAL`（导致上行静音 `-70 dBFS`）。
+  - 合并上游 `AudioRouteHelper` 单一后台线程 `HandlerThread("phonelink-audio-route")` 改造（修复通话中切换免提触发 ANR），`applyLatest()` 在 `callAudioActive` 为真时始终优先维持 `MODE_IN_COMMUNICATION` 并放弃铃声焦点，保留防上行静音 `-70 dBFS` 不变量；`KeepAliveService.stopRingtoneAndVibration()` 统一调用 `AudioRouteHelper.stopRingtone(this)`，`IncomingCallActivity` 移除上游重复的 `startAlert()`/`stopAlert()` 以维持单一铃声/震动源。
   - 使用 `ContactsHelper`（`READ_CONTACTS`）在主力机本地将号码映射为系统通讯录姓名（如「小明」），绝不上传服务器。
 - **`client/app/src/main/res/drawable/ic_message.xml` / `NotificationHelper.java`**
   - 新短信通知（`path` 以 `/sms` 开头）使用白色单色气泡图标 `ic_message`，来电/保活/上下线保持 `ic_phone`。
@@ -121,8 +121,10 @@
   - 合并上游 `HostChipStrip` 多线路切换与跨线路自动清筛选；保留 `useContacts()` 本地联系人姓名与通话结束/延迟 CallLog 回填自动刷新列表。
 - **`src/pages/Dialer.tsx` / `src/components/ProfilePicker.tsx`**：多设备且存在已激活卡时合并为一排一键切卡胶囊条（同时切换 `hostId` 与 `profileId`，避免历史未激活卡混淆）；单设备与短信页未激活胶囊显式标注「未激活」。
 - **`src/lib/theme.ts` / `src/App.tsx`**：支持「跟随系统 / 浅色 / 深色」三模式并实时同步 `prefers-color-scheme` 与原生状态栏。
-- **`Dockerfile`**：在 `build` 阶段 `mkdir -p /app/client/app/build/outputs/apk/debug` 并 `--from=build` 复制，确保单独勾选 `build_docker`（不预编客户端 APK）也能构建镜像。
-- **`src/pages/StatusPage.tsx`**：保留「端到端加密 (E2EE)」设置区块（生成/重新生成、复制公钥、导入/复制/清除私钥、指纹与接收/发送状态展示）。
+- **`Dockerfile` / `.dockerignore`**：合入上游 `COPY --chown=node:node client/app ./client/app` 配合 `.dockerignore` 白名单，确保单独勾选 `build_docker`（不预编客户端 APK）也能构建镜像。
+- **`client/app/build.gradle` / `host/app/build.gradle`**：同时兼容 Fork 环境变量 `PHONELINK_KEYSTORE_*` 与上游 `scripts/signing.gradle`（`PHONELINK_SIGNING_*`）。
+- **`ios/`（上游新增实验性 iPhone 客户端）**：保留上游 `ios/`、`scripts/build-ios.sh` 与 `.github/workflows/ios.yml`（需 macOS 构建，未纳入本 Fork `release.yml`）；注：`ios/PhoneLink/RealtimeClient.swift` 尚未实现本地 E2EE 通知解密（启用 E2EE 时 iOS 系统通知会显示密文，打开 `WKWebView` 界面可正常 WebCrypto 解密）。
+- **`src/pages/StatusPage.tsx`**：保留「端到端加密 (E2EE)」设置区块与检查更新逻辑，合入上游 iOS 平台隐藏 APK 更新入口并将 iOS 发布页链接指向 `sjnhnp/phonelink/releases`。
 
 ---
 

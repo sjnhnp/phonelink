@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { useClient } from './client';
 import type { CaptureDiagnostics } from './types';
 import { microphoneError } from './sound';
-import { getNativeSpeakerphone, isNativeApp, setNativeCallAudioActive, setNativeSpeakerphone } from './native';
+import { canToggleNativeSpeakerphone, getNativeSpeakerphone, setNativeCallAudioActive, setNativeSpeakerphone } from './native';
 
 interface CellularAudioValue {
   phase: 'idle' | 'connecting' | 'active';
@@ -29,7 +29,7 @@ export function CellularAudioProvider({ children }: { children: ReactNode }) {
   const [muted, setMuted] = useState(false);
   const [speaker, setSpeaker] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const canToggleSpeaker = isNativeApp();
+  const canToggleSpeaker = canToggleNativeSpeakerphone();
   const [capture, setCapture] = useState<CaptureDiagnostics | null>(null);
 
   const hostIdRef = useRef<string | null>(null);

@@ -71,6 +71,16 @@ textarea {
   color: inherit;
 }
 
+/* iOS 会在聚焦小于 16px 的输入框时自动放大整页 */
+@supports (-webkit-touch-callout: none) {
+  input:not(.dial-display__input),
+  textarea.chat-composer__input,
+  textarea.input,
+  textarea.textarea {
+    font-size: 16px;
+  }
+}
+
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;

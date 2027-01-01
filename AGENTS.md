@@ -2,7 +2,7 @@
 
 ## 核心边界
 
-- 本仓库统一维护服务端（`server/`）、PWA 前端（`src/`）、Android 托管 APK（`host/`、`bridge/telephony/`）与 Android 主力机保活壳 APK（`client/`）。
+- 本仓库统一维护服务端（`server/`）、PWA 前端（`src/`）、Android 托管 APK（`host/`、`bridge/telephony/`）、Android 主力机保活壳 APK（`client/`）与 iPhone 客户端（`ios/`）。
 - 仅支持双向短信与人与电话的双向语音；禁止引入 GPT 代为通话、通话字幕存储、邮件通知或跨项目通知耦合。
 - 所有数据表、API、WebSocket 事件和配置必须保持多线路（`hostId`）隔离，禁止写死单设备逻辑。
 - **SIM ICCID 与 `profileId` 兼容**：19 位实体 SIM 卡（如国内移动、联通）在 `EF_ICCID` BCD 编码末尾常带十六进制填充字符 `F`（或厂商十六进制字符 `A-F`）。所有 ICCID 校验（`[0-9A-Fa-f]{18,22}`）、`profileId` 校验（允许大小写字母）与订阅比对（`sameIccid` / `equalsIgnoreCase`）必须兼容十六进制字符且大小写不敏感，禁止假设 ICCID 仅含十进制数字或将既有 `profileId` 强制转小写。
@@ -37,10 +37,19 @@
 - 登录必须采用账号密码一次登录（`POST /api/auth/login` 携带 `{ persistent: true }`）换取 365 天设备会话 Token 并同步写入 WebView `CookieManager`，**禁止在本地保存明文密码**，也禁止要求用户手动填写 `apiToken`。
 - `SettingsActivity` 已登录态仅作为「小米保活与通知引导页」（不重复展示登录输入框和退出按钮）；按返回键回到 `MainActivity` 时仅在 `RESULT_OK`（真实完成新登录）时重载首页，禁止无条件 `loadUrl("/")` 破坏返回栈。
 - 全屏来电响铃测试必须为延迟触发（如 5 秒后经 `KeepAliveService` 触发），供用户按电源键锁屏后实测。
-- 音频路由由 `AudioRouteHelper` 统一管控：来电响铃强制切 `MODE_RINGTONE` + 外放扬声器，短信通知前若无活动通话强制恢复 `MODE_NORMAL`，通话中通过 `PhoneLinkNative.setSpeakerphoneOn` 提供原生免提/听筒切换，通话结束立即 `clearCommunicationDevice()` 并恢复 `MODE_NORMAL`，严禁让听筒模式残留压低后续来电与短信音量。
+- 音频路由由 `AudioRouteHelper` 统一管控：来电响铃强制切 `MODE_RINGTONE` + 外放扬声器，短信通知前若无活动通话强制恢复 `MODE_NORMAL`，通话中通过 `PhoneLinkNative.setSpeakerphoneOn` 提供原生免提/听筒切换，通话结束立即 `clearCommunicationDevice()` 并恢复 `MODE_NORMAL`，严禁让听筒模式残留压低后续来电与短信音量。`AudioManager` 路由调用是可能长时间阻塞的同步 Binder 调用，只允许在 `AudioRouteHelper` 的后台串行线程执行；调用方只更新期望状态，由该线程按「通话 > 响铃 > 普通」对齐到最新状态，禁止在主线程或 JS Bridge 线程直接调用，也禁止另写延迟补设。
 - 每次发版必须递增 `client/app/build.gradle` 中的 `versionCode` 与 `versionName`，服务端 `/api/client/apk` 动态返回 `phonelink-client-v<versionName>.apk`，禁止使用固定无版本号文件名导致系统自动加 `(1)` 后缀；外壳内「设置」页必须提供「检查更新」交互（对比本地 `getVersionName()` 与服务端版本，仅在存在新版本且用户点击确认后才触发下载，已是最新时仅提示不下载）。
 - WebView 必须设置 `View.OVER_SCROLL_NEVER`（且 CSS 设置 `overscroll-behavior-y: none`），防止 Android 12+ 弹性过滚拉伸底部导航栏。
 - 应用图标使用标准 Android Adaptive Icon（`mipmap-anydpi-v26/ic_launcher.xml`），保持与 PWA `public/icon.svg` 视觉一致，禁止自带额外外圈图形。
+
+## iPhone 客户端（`ios/`）约束
+
+- 只产出未签名 IPA 供用户自签或侧载：禁止使用推送、时效性通知等需要付费账号的权限，也禁止引入 APNs 或第三方推送；不得把任何证书、描述文件或 Team ID 写入仓库。
+- 控制台与通话复用网页，原生层只负责登录、`/ws/client` 长连接、静音音频保活与本地通知。禁止在沿用网页通话时单独接入 CallKit：两者会争抢音频会话，接入 CallKit 必须同时把通话媒体改为原生 WebRTC。
+- 注入的 `window.PhoneLinkNative` 与 Android 外壳保持同名同义，以 `getPlatform()` 返回 `ios` 区分。WKWebView 桥接没有同步返回值，读取类方法返回状态快照；未提供的能力（如免提切换）直接不注入，由网页按能力是否存在隐藏入口。
+- 网页在前台时由原生通知负责提示音，通话中禁止整页跳转（会断开 WebRTC）。来电通知只有在对应线路仍在振铃或状态未知时才携带 `autoAnswer=1`。
+- 登录与令牌规则同 Android 外壳：`persistent: true` 换取设备令牌，禁止保存明文密码；令牌文件须在锁屏后可读且不进入备份。
+- 发版递增 `ios/PhoneLink.xcodeproj` 中的 `MARKETING_VERSION` 与 `CURRENT_PROJECT_VERSION`（Debug 与 Release 两处）。
 
 ## 前端交互与 UI 约束（`src/`）
 
@@ -54,4 +63,5 @@
 
 - 运行 `npm test` 与 `npm run build` 确认通过；涉及 Java 代码变更时同步运行 `tests/java/` 单元测试及对应 APK 构建脚本。
 - 检查 `git diff --cached` 确保不包含真实域名、IP、端口、令牌、序列号或调试残留。
+- 两端 APK 签名统一由 `scripts/signing.gradle` 处理，Release 使用固定密钥并在发布前校验证书指纹；禁止更换该密钥或绕过校验，否则已安装用户无法覆盖升级。
 - 推送版本标签触发 `.github/workflows/release.yml` 构建预构建 APK 与多架构 GHCR 镜像时，必须显式推送具体标签（如 `git push origin v1.0.1`），**严禁执行 `git push --tags`**。

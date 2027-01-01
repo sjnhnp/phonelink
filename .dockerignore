@@ -11,6 +11,7 @@ scripts
 release-assets
 host
 bridge
+ios
 client
 !client/app/build.gradle
 !client/app/build/outputs/apk/debug/app-debug.apk

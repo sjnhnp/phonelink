@@ -24,6 +24,12 @@ client/build/
 client/app/build/
 client/*.iml
 
+# iOS build & Xcode user data
+ios/build/
+xcuserdata/
+*.ipa
+*.mobileprovision
+
 .env
 .env.*
 *.apk

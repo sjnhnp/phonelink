@@ -38,6 +38,8 @@ android {
     }
 }
 
+apply from: '../../scripts/signing.gradle'
+
 dependencies {
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
 }

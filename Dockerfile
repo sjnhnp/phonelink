@@ -16,8 +16,8 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json ./
 COPY --chown=node:node server ./server
-COPY --chown=node:node client/app/build.gradle ./client/app/build.gradle
-COPY --from=build --chown=node:node /app/client/app/build/outputs/apk/debug ./client/app/build/outputs/apk/debug
+# .dockerignore 只放行 build.gradle 与已构建的 APK；未构建 APK 时也能打包
+COPY --chown=node:node client/app ./client/app
 USER node
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD node -e "const c=require('yaml').parse(require('fs').readFileSync(process.env.PHONELINK_CONFIG,'utf8'));fetch('http://127.0.0.1:'+c.server.port+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

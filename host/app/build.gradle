@@ -30,6 +30,7 @@ android {
     sourceSets.main.java.srcDir layout.buildDirectory.dir('bridge')
     sourceSets.main.jniLibs.srcDir layout.buildDirectory.dir('webrtc/jni')
 }
+apply from: '../../scripts/signing.gradle'
 configurations { webrtcArchive }
 // The pinned JNI audio adapter uses CallAudio over local Binder instead of opening a microphone/speaker.
 // Remove only the upstream hardware adapters, retaining the unmodified native WebRTC engine.

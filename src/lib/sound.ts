@@ -32,7 +32,7 @@ function beep(freq: number, durationMs: number, delayMs = 0, gainValue = 0.08) {
 }
 
 export function playAlertSound(kind: 'incoming_call' | 'sms' | 'host_offline' | 'host_online') {
-  // Inside the Android native shell, system notifications & RingtoneManager handle loudspeaker alerts.
+  // Inside the native shells, system notifications (and RingtoneManager on Android) handle alerts.
   try {
     if (typeof window !== 'undefined' && (window as unknown as { PhoneLinkNative?: { isNative?: () => boolean } }).PhoneLinkNative?.isNative?.()) {
       return;

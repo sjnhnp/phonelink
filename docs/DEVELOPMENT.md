@@ -5,6 +5,7 @@
 ## 环境要求
 
 - 服务端与前端：Linux、Node.js 22.18+ 与 npm
+- iPhone 客户端构建：macOS 与 Xcode 16+，无第三方依赖
 - Android APK 构建：JDK 21、Python 3、Android SDK Platform 36 与 `platform-tools`（手机端目前只构建 `arm64-v8a`）
 
 ## 本地运行服务端与前端
@@ -34,7 +35,17 @@ export JAVA_HOME=/path/to/jdk-21 ANDROID_HOME=/path/to/android-sdk
 ./scripts/build-client.sh      # 产出 client/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-本地构建 Docker 镜像：
+默认使用本机 Android debug 密钥签名。设置 `PHONELINK_SIGNING_KEYSTORE_BASE64`（PKCS12 密钥库的 Base64，别名 `phonelink`）与 `PHONELINK_SIGNING_PASSWORD` 后改用固定签名；GitHub Release 通过同名 Actions Secrets 注入。签名不同的 APK 无法互相覆盖安装。
+
+## 本地构建 iPhone 客户端
+
+```bash
+./scripts/build-ios.sh         # 产出 ios/build/phonelink-ios-v<版本>-unsigned.ipa
+```
+
+用 Xcode 打开 `ios/PhoneLink.xcodeproj`，在 Signing & Capabilities 选择自己的 Team 并改用自己的 Bundle Identifier，即可直接安装到真机调试。模拟器可连接本机 `http://localhost:<端口>` 服务端。
+
+## 本地构建 Docker 镜像
 
 ```bash
 docker compose build && docker compose up -d

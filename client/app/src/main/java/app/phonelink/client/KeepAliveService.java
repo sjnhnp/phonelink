@@ -792,8 +792,7 @@ public class KeepAliveService extends Service {
         } catch (Exception ignored) {
         }
         activeVibrator = null;
-        AudioRouteHelper.abandonRingtoneFocus(this);
-        AudioRouteHelper.ensureNormalIfIdle(this);
+        AudioRouteHelper.stopRingtone(this);
     }
 
     private void clearIncomingCall(String hostId) {

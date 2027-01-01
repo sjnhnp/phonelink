@@ -225,8 +225,11 @@ export function StatusPage({
     };
   }, [apiFetch]);
 
+  const isIos = native.isNative && native.platform === 'ios';
+
   const hasNewerVersion = Boolean(
     native.isNative &&
+      !isIos &&
       apkInfo?.available &&
       apkInfo.version &&
       (!native.versionName || compareVersions(apkInfo.version, native.versionName) > 0)
@@ -574,7 +577,11 @@ export function StatusPage({
             >
               <div className="settings-row__main">
                 <span className="settings-row__label">后台保活与锁屏来电引导</span>
-                <span className="settings-row__sub">按机型适配省电策略、自启动、全屏权限与 5 秒延迟锁屏来电测试</span>
+                <span className="settings-row__sub">
+                  {isIos
+                    ? '通知权限、通知类型与 5 秒延迟锁屏来电测试'
+                    : '按机型适配省电策略、自启动、全屏权限与 5 秒延迟锁屏来电测试'}
+                </span>
               </div>
               <div className="row" style={{ gap: 4, color: 'var(--text-muted)' }}>
                 <Shield size={16} />
@@ -621,29 +628,39 @@ export function StatusPage({
 
         {native.isNative ? (
           <>
-            <div
-              className="settings-row settings-row--clickable"
-              role="button"
-              tabIndex={0}
-              onClick={() => void handleCheckUpdate()}
-              onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') void handleCheckUpdate();
-              }}
-            >
-              <div className="settings-row__main">
-                <span className="settings-row__label">检查更新</span>
-                <span className="settings-row__sub">
-                  {checkingUpdate
-                    ? '正在检查新版本…'
-                    : updateMessage ||
-                      (native.versionName ? `当前版本 v${native.versionName}` : '点击检查服务端最新版本')}
-                </span>
+            {isIos ? (
+              <a className="settings-row settings-row--clickable" href="https://github.com/sjnhnp/phonelink/releases">
+                <div className="settings-row__main">
+                  <span className="settings-row__label">查看新版本</span>
+                  <span className="settings-row__sub">当前版本 v{native.versionName}，更新需下载 IPA 后重新签名安装</span>
+                </div>
+                <Download size={16} style={{ color: 'var(--text-muted)' }} />
+              </a>
+            ) : (
+              <div
+                className="settings-row settings-row--clickable"
+                role="button"
+                tabIndex={0}
+                onClick={() => void handleCheckUpdate()}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') void handleCheckUpdate();
+                }}
+              >
+                <div className="settings-row__main">
+                  <span className="settings-row__label">检查更新</span>
+                  <span className="settings-row__sub">
+                    {checkingUpdate
+                      ? '正在检查新版本…'
+                      : updateMessage ||
+                        (native.versionName ? `当前版本 v${native.versionName}` : '点击检查服务端最新版本')}
+                  </span>
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  {hasNewerVersion && <span className="pill pill--ok">新版本 v{apkInfo?.version}</span>}
+                  <RefreshCw size={16} className={checkingUpdate ? 'spin' : undefined} style={{ color: 'var(--text-muted)' }} />
+                </div>
               </div>
-              <div className="row" style={{ gap: 6 }}>
-                {hasNewerVersion && <span className="pill pill--ok">新版本 v{apkInfo?.version}</span>}
-                <RefreshCw size={16} className={checkingUpdate ? 'spin' : undefined} style={{ color: 'var(--text-muted)' }} />
-              </div>
-            </div>
+            )}
             <div
               className="settings-row settings-row--clickable"
               role="button"

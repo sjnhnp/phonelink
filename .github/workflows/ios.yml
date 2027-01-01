@@ -1,0 +1,26 @@
+name: iOS
+
+on:
+  # 不随 main 推送触发：macOS runner 排队较久，会拖住等待全部 CI 的服务端上线
+  workflow_dispatch:
+  pull_request:
+    paths: ['ios/**', 'scripts/build-ios.sh', '.github/workflows/ios.yml']
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/build-ios.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: ios/build/phonelink-ios-v*-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7

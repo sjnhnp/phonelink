@@ -67,6 +67,7 @@
 server/            Node.js 服务端（ESM + node:sqlite + ws + @roamhq/wrtc）
 src/               React 19 + Vite PWA 前端（单层页头 + 四 Tab 原生移动交互、全屏二级页、深浅色主题）
 host/              Android 托管 APK Gradle 工程（app.phonelink.host，插卡备用机特权进程）
+ios/               iPhone 客户端 Xcode 工程（WKWebView 控制台 + 后台长连接 + 本地通知来电，产出未签名 IPA）
 client/            Android 主力机保活壳 APK Gradle 工程（app.phonelink.client，WSS 保活 + 锁屏来电 + WebView 桥接）
 bridge/telephony/  托管 APK 特权进程复用的 Android 精确信令与通话音频逻辑
 scripts/           host/client APK 构建、有线激活、ABI 校验、无 SIM TURN 双向媒体验证与 README 演示素材录制脚本
@@ -148,7 +149,22 @@ adb shell content call --uri content://app.phonelink.host.bridge --method deacti
 - 直接从 [GitHub Releases](https://github.com/shellus/phonelink/releases/latest) 下载 `phonelink-client-v*.apk` 安装；
 - 或用浏览器登录已部署的网页控制台，进入底部「设置 → 下载 Android 保活客户端」直接下载（GHCR 镜像已内置对应版本 APK，后续可在「设置 → 检查更新」一键覆盖升级）。
 
+> v1.0.4 及更早 Release 的 APK 签名不固定，从这些版本升级客户端或托管端时需先卸载旧版再安装；之后的 Release 使用固定签名，可直接覆盖升级。
+
 首次打开客户端输入服务端地址与管理员账号密码登录；随后进入底部「设置 → 后台保活与锁屏来电引导」按当前机型完成 4 项系统保活配置（电池无限制、自启动/后台管理、锁屏显示或悬浮窗、全屏来电通知），并在最近任务中锁定应用，最后点击「5 秒后触发锁屏来电测试」锁屏验证即可。
+
+### 4. 安装 iPhone 客户端（实验性，需自签或侧载）
+
+面向 iOS 16+。从 [GitHub Releases](https://github.com/shellus/phonelink/releases) 下载 `phonelink-ios-v*-unsigned.ipa`，用 AltStore、SideStore、Sideloadly 等工具以自己的 Apple ID 签名安装。安装包不需要推送等付费权限，免费 Apple ID 也可以签名，但签名 7 天到期，需在到期前续签。
+
+首次打开填写服务端地址与管理员账号登录，并允许通知；然后在「设置 → 后台保活与锁屏来电引导」点击「5 秒后触发锁屏来电测试」，锁屏验证响铃。
+
+iPhone 版与 Android 版的差别：
+
+- 来电是带铃声的系统通知，不是全屏来电界面；点击通知并解锁后自动接听，长按通知可直接挂断。
+- 后台连接依靠循环播放静音维持，会增加耗电。在多任务界面上划关闭 App、重启手机或签名到期后收不到来电和短信，需重新打开 App。
+- 静音开关与专注模式会屏蔽铃声，请在专注模式中允许 PhoneLink。
+- 通话时请停留在 App 内且不要锁屏，否则麦克风可能被系统静音；暂不支持在 App 内切换听筒与免提。
 
 ## 从源码开发、构建与 API
 
@@ -165,12 +181,12 @@ adb shell content call --uri content://app.phonelink.host.bridge --method deacti
 
 | 能力 | 使用条件 |
 | --- | --- |
-| 系统与架构要求 | **插卡备用机托管端**（`phonelink-host`）：Android 12+（API 31+）、`arm64-v8a`，免 Root（通过 ADB 有线激活 shell 特权进程，不支持 Android 11 及更早系统）；**主力机客户端**（`phonelink-client`）：Android 8.0+（API 26+）。 |
+| 系统与架构要求 | **插卡备用机托管端**（`phonelink-host`）：Android 12+（API 31+）、`arm64-v8a`，免 Root（通过 ADB 有线激活 shell 特权进程，不支持 Android 11 及更早系统）；**主力机客户端**（`phonelink-client`）：Android 8.0+（API 26+）；**iPhone 客户端**（实验性）：iOS 16+，需自签或侧载。 |
 | 双向通话 | 依赖系统电话信令与通话音频路由，不同厂商、ROM 与版本可能有差异，建议先在自己的设备上测试双向人声。 |
 | 收发短信 | 需要运营商开通对应业务。系统读不到本机号码时，可在「设置」页手动绑定。 |
 | 远程切换 eSIM | 通过 SIM 卡 STK 菜单切换，已在 Redmi K40（HyperOS / Android 13）+ BeeSIM V1.3.6 上实测往返切换；需托管机已解锁且菜单匹配，切卡时可能短暂断网。 |
 | Wi-Fi Calling | 可查看注册状态，实际能否使用取决于运营商、设备与网络。 |
-| 实时提醒 | 安装 Android 客户端并完成保活设置后可锁屏接收；仅使用网页时需页面保持连接。 |
+| 实时提醒 | 安装 Android 客户端并完成保活设置后可锁屏接收；iPhone 客户端需保持在后台运行；仅使用网页时需页面保持连接。 |
 
 > 只在自己拥有或获准管理的设备上使用。托管机通过 ADB 激活具有 shell 权限的进程，服务端能读取短信并处理通话音频，请使用可信服务器并妥善保管凭据。电话、短信与漫游仍按运营商套餐计费。
 

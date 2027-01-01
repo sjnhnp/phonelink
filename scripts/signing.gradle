@@ -1,0 +1,17 @@
+// client / host 共用：提供 PHONELINK_SIGNING_* 环境变量时使用固定签名，否则沿用本机 debug 密钥。
+def keystoreBase64 = System.getenv('PHONELINK_SIGNING_KEYSTORE_BASE64')
+if (keystoreBase64) {
+    def password = System.getenv('PHONELINK_SIGNING_PASSWORD')
+    if (!password) throw new GradleException('PHONELINK_SIGNING_PASSWORD is required with PHONELINK_SIGNING_KEYSTORE_BASE64')
+    // createTempFile 默认仅属主可读，构建结束即删除
+    def keystore = java.nio.file.Files.createTempFile('phonelink-signing', '.p12').toFile()
+    keystore.bytes = keystoreBase64.decodeBase64()
+    gradle.buildFinished { keystore.delete() }
+    android.signingConfigs.debug {
+        storeFile keystore
+        storeType 'PKCS12'
+        storePassword password
+        keyAlias 'phonelink'
+        keyPassword password
+    }
+}
